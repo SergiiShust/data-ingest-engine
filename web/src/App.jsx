@@ -123,15 +123,27 @@ function RunDetails({ runId, steps, onChange, onError }) {
   const [preview, setPreview] = useState([]);
   const [busy, setBusy] = useState(false); // true while the engine works (AI steps take minutes)
   const [comment, setComment] = useState(""); // the human's comment on a human step
+  const [openStep, setOpenStep] = useState(null); // the step whose result is shown
 
   async function reload() {
     const d = await api.run(runId);
     setData(d);
     setPreview(await api.preview(runId));
+    return d;
   }
 
+  // When you pick a run: if it is done, show the result of its last step
+  // (for create_model: the generated code). Otherwise show nothing open.
   useEffect(() => {
-    reload().catch(onError);
+    setOpenStep(null);
+    reload()
+      .then((d) => {
+        // Use the workflow's step order. (Postgres JSONB does not keep the order of keys.)
+        const names = (steps[d.run.workflow] || []).map((s) => s.name);
+        const finished = names.filter((n) => n in d.run.artifacts);
+        if (d.run.status === "done" && finished.length) setOpenStep(finished[finished.length - 1]);
+      })
+      .catch(onError);
   }, [runId]);
 
   // Do an action, then reload this run and the run list.
@@ -158,7 +170,6 @@ function RunDetails({ runId, steps, onChange, onError }) {
   const contract = run.artifacts.write_contract?.contract_yaml;
   const comments = run.artifacts.approve_contract?.comments || []; // the human's earlier comments
   const agentReply = run.artifacts.write_contract?.agent_reply; // what the agent said last time
-  const code = run.artifacts.generate_code;
 
   return (
     <div>
@@ -166,18 +177,32 @@ function RunDetails({ runId, steps, onChange, onError }) {
         Run #{run.id}: {run.file_name} <StatusBadge status={run.status} />
       </h2>
 
-      {/* The steps of the workflow, with a mark for each one. */}
+      {/* The steps of the workflow, with a mark for each one.
+          Click a step that has a result to see what it made. */}
       <ol className="steps">
         {stepList.map(({ name, who }, i) => {
           let mark = "·"; // not started
           if (i < run.step_index) mark = "✓"; // finished
           else if (i === run.step_index && run.status !== "done") mark = "▶"; // current
+          const hasResult = name in run.artifacts;
+          const isOpen = openStep === name;
           return (
             <li key={name} className={i === run.step_index ? "current" : ""}>
-              <span className="mark">{mark}</span> {name}
-              {who !== "code" && <span className="muted"> ({who})</span>}
+              <span
+                className={hasResult ? "step-name clickable" : "step-name"}
+                onClick={() => hasResult && setOpenStep(isOpen ? null : name)}
+              >
+                <span className="mark">{mark}</span> {name}
+                {who !== "code" && <span className="muted"> ({who})</span>}
+                {hasResult && <span className="muted"> {isOpen ? "▾ hide" : "▸ show result"}</span>}
+              </span>
               {i === run.step_index && run.attempts > 0 && (
                 <span className="muted"> (failed tries: {run.attempts}/3)</span>
+              )}
+              {isOpen && (
+                <div className="step-result">
+                  <StepResult name={name} run={run} events={events} preview={preview} />
+                </div>
               )}
             </li>
           );
@@ -214,12 +239,12 @@ function RunDetails({ runId, steps, onChange, onError }) {
             </ol>
           )}
           {/* The agent's answer: what it changed, or why it did not do what you asked. */}
-          {agentReply && (
-            <div className="agent-reply">
-              <span className="muted">Agent:</span> {agentReply}
-            </div>
-          )}
+          <AgentReply text={agentReply} />
           <pre>{contract}</pre>
+          <details>
+            <summary>The data the agent used (profile of the CSV file)</summary>
+            <ProfileTable profile={run.artifacts.profile_source} />
+          </details>
           <textarea
             rows={3}
             placeholder="Ask for a change, for example: order_id should be the primary key"
@@ -298,49 +323,168 @@ function RunDetails({ runId, steps, onChange, onError }) {
         </tbody>
       </table>
 
-      {preview.length > 0 && (
-        <>
-          <h3>Data in {run.artifacts.load_raw.raw_table}</h3>
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  {Object.keys(preview[0]).map((c) => (
-                    <th key={c}>{c}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {preview.map((row, i) => (
-                  <tr key={i}>
-                    {Object.values(row).map((v, j) => (
-                      <td key={j}>{v === null ? <i className="muted">null</i> : String(v)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
+      {/* The raw saved state, exactly as in the database. For debugging. */}
+      <details>
+        <summary>Saved state (artifacts, raw JSON)</summary>
+        <pre>{JSON.stringify(run.artifacts, null, 2)}</pre>
+      </details>
+    </div>
+  );
+}
 
-      {contract && !humanStep && (
-        <>
-          <h3>Contract ({run.artifacts.write_contract.contract_path})</h3>
-          <pre>{contract}</pre>
-        </>
-      )}
+// What one finished step made, in a form people can read.
+// Every step's result is in run.artifacts[step name].
+function StepResult({ name, run, events, preview }) {
+  const result = run.artifacts[name];
+  const table = run.artifacts.profile_source?.table_name;
+  // The check's message from the last try of this step, for example "dbt parse OK".
+  const lastEvent = [...events].reverse().find((e) => e.step_name === name);
 
-      {code?.model_sql && (
-        <>
-          <h3>Generated dbt code (in {code.folder})</h3>
-          <pre>{code.model_sql}</pre>
-          <pre>{code.schema_yml}</pre>
-        </>
-      )}
+  let body;
+  if (name === "pick_file") {
+    body = (
+      <p>
+        {result.file_path}, {result.size_bytes} bytes
+      </p>
+    );
+  } else if (name === "profile_source") {
+    body = <ProfileTable profile={result} />;
+  } else if (name === "load_raw") {
+    body = (
+      <>
+        <p>
+          {result.rows_loaded} rows in <code>{result.raw_table}</code>. The first 20:
+        </p>
+        <DataTable rows={preview} />
+      </>
+    );
+  } else if (name === "write_contract") {
+    body = (
+      <>
+        <AgentReply text={result.agent_reply} />
+        <FileView name={result.contract_path} text={result.contract_yaml} />
+      </>
+    );
+  } else if (name === "approve_contract") {
+    body = (
+      <>
+        <p>{result.approved ? "✓ Approved by you." : "Not approved yet."}</p>
+        {result.comments?.length > 0 && (
+          <ol className="comments">
+            {result.comments.map((c, i) => (
+              <li key={i}>
+                <span className="muted">You asked:</span> {c}
+              </li>
+            ))}
+          </ol>
+        )}
+      </>
+    );
+  } else if (name === "generate_code") {
+    body = (
+      <>
+        <AgentReply text={result.agent_reply} />
+        <FileView name={`${result.folder}/models/${table}.sql`} text={result.model_sql} />
+        <FileView name={`${result.folder}/models/schema.yml`} text={result.schema_yml} />
+        <p className="muted">
+          The engine also wrote dbt_project.yml, profiles.yml and models/sources.yml in the
+          same folder.
+        </p>
+      </>
+    );
+  } else {
+    // A step this page does not know yet: show its raw result.
+    body = <pre>{JSON.stringify(result, null, 2)}</pre>;
+  }
 
-      <h3>Saved state (artifacts)</h3>
-      <pre>{JSON.stringify(run.artifacts, null, 2)}</pre>
+  return (
+    <>
+      {lastEvent && (
+        <p className="check">
+          <b>Check:</b> {lastEvent.ok ? "✓" : "✗"} {lastEvent.message}
+        </p>
+      )}
+      {body}
+    </>
+  );
+}
+
+// One generated file: its path as a title, then its text.
+function FileView({ name, text }) {
+  return (
+    <div className="file">
+      <div className="file-name">{name}</div>
+      <pre>{text ?? "(file not written)"}</pre>
+    </div>
+  );
+}
+
+function AgentReply({ text }) {
+  if (!text) return null;
+  return (
+    <div className="agent-reply">
+      <span className="muted">Agent:</span> {text}
+    </div>
+  );
+}
+
+// The profile of the CSV file: one row per column.
+function ProfileTable({ profile }) {
+  if (!profile) return null;
+  return (
+    <>
+      <p>
+        {profile.row_count} rows, {profile.columns.length} columns.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Column in CSV</th>
+            <th>Column name</th>
+            <th>Guessed type</th>
+            <th>Empty values</th>
+            <th>Example</th>
+          </tr>
+        </thead>
+        <tbody>
+          {profile.columns.map((c) => (
+            <tr key={c.column_name}>
+              <td>{c.source_name}</td>
+              <td>{c.column_name}</td>
+              <td>{c.type}</td>
+              <td>{c.empty_count}</td>
+              <td>{c.example ?? <i className="muted">none</i>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+// Rows from the database as a table. null values are shown in grey.
+function DataTable({ rows }) {
+  if (!rows.length) return <p className="muted">No rows.</p>;
+  return (
+    <div className="scroll">
+      <table>
+        <thead>
+          <tr>
+            {Object.keys(rows[0]).map((c) => (
+              <th key={c}>{c}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {Object.values(row).map((v, j) => (
+                <td key={j}>{v === null ? <i className="muted">null</i> : String(v)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

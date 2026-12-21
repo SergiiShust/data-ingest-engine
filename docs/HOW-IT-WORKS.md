@@ -366,9 +366,18 @@ http://localhost:5173
     and **Approve** / **Cancel run**. In History, a comment shows as `💬 comment`.
     **Run to the end** stops here and waits for you.
   - **Contract** and **Generated dbt code**, when they exist
-  - **History:** every try, with passed / failed and the message
-  - **Data:** the first 20 rows of the loaded raw table
-  - **Saved state:** the `artifacts` JSON, exactly as stored in the database
+  - **Click a finished step** (`▸ show result`) to see what it made, in a readable form:
+    - `pick_file`: the file path and size
+    - `profile_source`: a table of the columns (name, guessed type, empty values, example)
+    - `load_raw`: the row count and the first 20 rows of the raw table
+    - `write_contract`: the agent's reply and `contract.yml`
+    - `approve_contract`: your comments, and if you approved
+    - `generate_code`: the agent's reply and each file with its path
+    Each panel also shows the step's **check** result (for example "dbt parse OK").
+    A finished run opens the last step by itself (for `create_model`: the generated code).
+  - at `approve_contract`, you can also open the profile table, to compare the contract with the data
+  - **History:** every try, with passed / failed / comment and the message
+  - **Saved state:** the `artifacts` JSON, exactly as stored in the database (click to open)
 
 ---
 
