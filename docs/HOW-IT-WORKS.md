@@ -168,8 +168,9 @@ There are two reasons to wait for a human:
 
 **B. The run reached a human step** (`approve_contract`). A human step has no code to run.
 `advance()` only sets `status = waiting_for_human` and writes the step's question.
-It works like a chat. The web page shows the contract, your earlier comments,
-a comment box, and these buttons:
+It works like a chat. The web page shows your earlier comments, the agent's last answer
+(what it changed, or why it did not do what you asked), the contract, a comment box,
+and these buttons:
 
 - **Send** (your comment): the run **goes back** to the step in `back_to` (`write_contract`).
   Your comment is added to a list in `artifacts["approve_contract"]["comments"]`.

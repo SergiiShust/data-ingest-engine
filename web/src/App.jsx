@@ -157,6 +157,7 @@ function RunDetails({ runId, steps, onChange, onError }) {
   const humanStep = run.status === "waiting_for_human" && currentStep?.who === "human";
   const contract = run.artifacts.write_contract?.contract_yaml;
   const comments = run.artifacts.approve_contract?.comments || []; // the human's earlier comments
+  const agentReply = run.artifacts.write_contract?.agent_reply; // what the agent said last time
   const code = run.artifacts.generate_code;
 
   return (
@@ -211,6 +212,12 @@ function RunDetails({ runId, steps, onChange, onError }) {
                 </li>
               ))}
             </ol>
+          )}
+          {/* The agent's answer: what it changed, or why it did not do what you asked. */}
+          {agentReply && (
+            <div className="agent-reply">
+              <span className="muted">Agent:</span> {agentReply}
+            </div>
           )}
           <pre>{contract}</pre>
           <textarea
