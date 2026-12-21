@@ -1,0 +1,46 @@
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  color: #1f2328;
+  background: #f6f7f9;
+}
+.page { max-width: 1200px; margin: 0 auto; padding: 16px 24px; }
+header { display: flex; align-items: baseline; gap: 16px; }
+h1 { font-size: 22px; }
+h2 { font-size: 16px; margin-top: 20px; }
+h3 { font-size: 14px; margin-top: 20px; }
+.muted { color: #6b7280; }
+
+.columns { display: flex; gap: 24px; align-items: flex-start; }
+.left { width: 280px; flex-shrink: 0; }
+.right { flex: 1; min-width: 0; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 4px 20px 20px; }
+
+label { display: block; margin-bottom: 10px; }
+select { display: block; width: 100%; margin-top: 4px; padding: 6px; }
+button { padding: 6px 12px; margin-right: 8px; cursor: pointer; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
+button:hover { background: #f3f4f6; }
+
+.runs { list-style: none; padding: 0; }
+.runs li { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+.runs li:hover { background: #eef0f3; }
+.runs li.selected { background: #e0ecff; }
+
+.badge { margin-left: auto; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #e5e7eb; }
+.badge.running { background: #dbeafe; }
+.badge.done { background: #dcfce7; }
+.badge.waiting_for_human { background: #fef3c7; }
+.badge.cancelled { background: #f3f4f6; color: #6b7280; }
+
+.steps { list-style: none; padding: 0; }
+.steps li { padding: 4px 0; }
+.steps li.current { font-weight: 600; }
+.mark { display: inline-block; width: 20px; }
+
+.question { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; padding: 8px 12px; margin: 12px 0; }
+.error { background: #fee2e2; border: 1px solid #fca5a5; padding: 8px; border-radius: 6px; cursor: pointer; }
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; white-space: nowrap; }
+.scroll { overflow-x: auto; }
+pre { background: #f6f8fa; padding: 12px; border-radius: 6px; font-size: 12px; overflow-x: auto; }

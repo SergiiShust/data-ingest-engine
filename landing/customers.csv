@@ -1,0 +1,16 @@
+Customer ID,First Name,Last Name,Email,Country,Signup Date,Is Active
+1,Anna,Kovalenko,anna.k@example.com,Ukraine,2024-01-15,true
+2,Ben,Miller,ben.miller@example.com,USA,2024-02-03,true
+3,Chloe,Martin,chloe.m@example.com,France,2024-02-20,false
+4,David,Schmidt,d.schmidt@example.com,Germany,2024-03-11,true
+5,Emma,Rossi,emma.rossi@example.com,Italy,2024-03-29,true
+6,Felix,Novak,,Czechia,2024-04-07,false
+7,Grace,Lee,grace.lee@example.com,USA,2024-04-18,true
+8,Hugo,Silva,hugo.s@example.com,Portugal,2024-05-02,true
+9,Ivy,Chen,ivy.chen@example.com,Canada,2024-05-21,true
+10,Jan,Kowalski,jan.k@example.com,Poland,2024-06-09,false
+11,Kate,Brown,kate.b@example.com,UK,2024-06-30,true
+12,Liam,Murphy,liam.m@example.com,Ireland,2024-07-14,true
+13,Mia,Jensen,mia.j@example.com,Denmark,2024-08-01,true
+14,Noah,Garcia,noah.g@example.com,Spain,2024-08-19,false
+15,Olga,Shevchenko,olga.s@example.com,Ukraine,2024-09-05,true
