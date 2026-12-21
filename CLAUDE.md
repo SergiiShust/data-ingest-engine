@@ -22,7 +22,8 @@ These two files are loaded with this one (the `@` imports them):
 
 - The engine keeps all state in Postgres (`engine.runs`). Nothing is kept in Python memory between calls.
 - `advance()` does exactly one step try: read state → run → check → write state.
-- Every step has a `run` and a `check`. The check is code and looks at the **result**, not the method.
+- Every code or model step has a `run` and a `check`. The check is code and looks at the **result**, not the method.
+  A human step (`who="human"`) has neither: the human's answer (Approve, or a comment for a new version) is the check.
 - Max 3 tries per step, then status `waiting_for_human` with a question.
 - The AI model is called **only inside a step**, gets only that step's input, and its output is always checked by code.
 - The engine never calls the model directly; only OpenCode does. The model is Claude via the Anthropic API
@@ -31,7 +32,9 @@ These two files are loaded with this one (the `@` imports them):
 
 ## Layout
 
-- `engine/app/`: Python engine (FastAPI). `workflows.py`, `steps.py`, `engine.py`, `state.py`, `db.py`, `main.py`
+- `engine/app/`: Python engine (FastAPI). `workflows.py`, `steps.py`, `engine.py`, `state.py`, `db.py`, `main.py`, `opencode.py`
+- `opencode/`: the OpenCode server image and its config `opencode.json` (model + agent permissions)
+- `output/`: generated files, one folder per table (git-ignored)
 - `web/src/`: React UI (Vite). `App.jsx`, `api.js`
 - `landing/`: CSV files to ingest (mounted read-only into the engine)
 
@@ -44,3 +47,6 @@ These two files are loaded with this one (the `@` imports them):
 ## Secrets
 
 `ANTHROPIC_API_KEY` goes in `.env` (git-ignored). Never commit keys.
+Temporary option until the user has a key: `ANTHROPIC_AUTH_TOKEN` (a short-lived `ant auth login` token),
+written to `.env` by `scripts/use-ant-token.sh`. `opencode.json` reads both; set only one.
+Never print or read the values; check only their length.

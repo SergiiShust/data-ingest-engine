@@ -31,7 +31,8 @@ class NewRun(BaseModel):
 
 
 class Answer(BaseModel):
-    action: str  # "retry" or "cancel"
+    action: str                 # "retry", "cancel", "approve" or "comment"
+    comment: str | None = None  # the text, for "comment"
 
 
 @app.get("/api/files")
@@ -42,8 +43,11 @@ def list_files():
 
 @app.get("/api/workflows")
 def list_workflows():
-    """Each workflow with the names of its steps."""
-    return {name: [s.name for s in steps] for name, steps in WORKFLOWS.items()}
+    """Each workflow with its steps: the name, and who does the work."""
+    return {
+        name: [{"name": s.name, "who": s.who} for s in steps]
+        for name, steps in WORKFLOWS.items()
+    }
 
 
 @app.get("/api/runs")
@@ -82,7 +86,7 @@ def run_until_stop(run_id: int):
 @app.post("/api/runs/{run_id}/answer")
 def answer(run_id: int, body: Answer):
     try:
-        return engine.answer(run_id, body.action)
+        return engine.answer(run_id, body.action, body.comment)
     except ValueError as error:
         raise HTTPException(400, str(error))
 

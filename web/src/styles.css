@@ -44,3 +44,6 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; white-space: nowrap; }
 .scroll { overflow-x: auto; }
 pre { background: #f6f8fa; padding: 12px; border-radius: 6px; font-size: 12px; overflow-x: auto; }
+button:disabled { opacity: 0.5; cursor: default; }
+textarea { width: 100%; box-sizing: border-box; margin: 6px 0; font: inherit; }
+.comments { margin: 4px 0 8px; padding-left: 20px; }

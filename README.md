@@ -1,11 +1,22 @@
 # Data Ingest Engine (PoC)
 
-A small state machine in Python that takes a CSV file from a landing folder
-and loads it into Postgres, one checked step at a time.
+A small state machine in Python that takes a CSV file from a landing folder,
+loads it into Postgres, and lets an AI coding agent (OpenCode + Claude) write
+a data contract and dbt code for it, one checked step at a time.
 
 ## Run it
 
-    docker compose up --build
+First create `.env` in this folder with your Anthropic API key (never commit it):
+
+    ANTHROPIC_API_KEY=sk-ant-...
+
+No key yet? Temporary way: sign in with the `ant` CLI (`ant auth login`), then run
+`sh scripts/use-ant-token.sh`. It puts a short-lived token in `.env` as `ANTHROPIC_AUTH_TOKEN`.
+When it expires, run the script again.
+
+Then:
+
+    docker compose up -d --build
 
 - Web UI: http://localhost:5173
 - Engine API (try the endpoints): http://localhost:8000/docs
@@ -21,6 +32,7 @@ Read the code in this order:
 2. `engine/app/steps.py`: each step = a `run` function + a `check` function.
 3. `engine/app/engine.py`: `advance()` = read state, run step, check, save state.
 4. `engine/app/state.py`: the state is one row in `engine.runs`.
+5. `engine/app/opencode.py`: how a step gives a task to the AI agent.
 
 Rules:
 - A step that fails its check is tried again, at most 3 times.
@@ -36,6 +48,6 @@ Rules:
 
 ## Phases
 
-- Phase 1 (now): pick_file, profile_source, load_raw. No model.
-- Phase 2: OpenCode writes the data model and code; human approve step.
+- Phase 1 (done): pick_file, profile_source, load_raw. No model.
+- Phase 2 (now): write_contract (AI), approve_contract (you), generate_code (AI + `dbt parse`).
 - Phase 3: dbt builds silver, Airflow triggers it, output goes to a local git repo.

@@ -17,6 +17,11 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 - **AI agent:** OpenCode, with an **Anthropic API key** for now (`ANTHROPIC_API_KEY` in `.env`,
   never committed). We do not use Microsoft Foundry.
 - **Output of generated code:** a **local git repository** (no GitHub yet).
+- **How the engine calls OpenCode** (2026-12-21): its own `opencode` container running
+  `opencode serve` (pinned to 1.19.6). The engine calls its HTTP API. Only this container gets
+  `ANTHROPIC_API_KEY`. The model is `anthropic/claude-sonnet-5-5`, set in `opencode/opencode.json`.
+- **Where dbt runs** (2026-12-21): `dbt-core` 1.12 + `dbt-postgres` in the engine container.
+  dbt Core is a command, not a server, and the checks run in the engine.
 - **Linear:** not needed. The web UI is the way in. The engine must not depend on Linear.
 - **Web UI:** React (Vite). **Engine:** Python (FastAPI).
 
@@ -27,8 +32,11 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
   We use Postgres now.
 - **Coalesce:** cloud (SaaS) only. Cannot run locally. We use dbt Core.
 - **Airflow:** runs fine locally with Docker Compose.
-- **OpenCode:** open-source coding agent with a server mode (`opencode serve`) and an HTTP API,
-  so the engine can call it from a step. *(Check the exact API when we build phase 2.)*
+- **OpenCode:** open-source coding agent with a server mode (`opencode serve`) and an HTTP API.
+  Checked on version 1.19.6: `POST /session?directory=...` makes a session, and
+  `POST /session/{id}/message` sends the task and **returns when the agent is done** (synchronous).
+  The newer `/api/session/{id}/prompt` only queues the task and needs an "experimental" wait
+  endpoint, so we do not use it. The full API is at `http://<opencode>:4096/doc`.
 
 ---
 
@@ -52,7 +60,10 @@ Workflow `create_model`: `pick_file` → `profile_source` → `load_raw`.
 Web UI, run state table, history log, 3-try limit, Retry/Cancel.
 See [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
-### Phase 2: the AI model writes the data model and the code
+### Phase 2: the AI model writes the data model and the code — BUILT, first real run OK
+
+Tested with a fake agent (the checks, comments, going back a step, `dbt parse`) and with real
+Claude (run #15, `customers.csv`: contract passed on the first try, `dbt parse` passed).
 
 New Docker service: `opencode` (OpenCode server). Config in one file: `opencode/opencode.json`.
 
@@ -61,29 +72,41 @@ New steps in `create_model`, after `load_raw`:
 - **`write_contract`** (model): OpenCode gets the profile from `profile_source` and writes a
   contract file (YAML): table name, columns, types, primary key, nullable, simple rules.
   Check (code): valid YAML; every CSV column is in the contract; types are known; a primary key is set.
-- **`approve_contract`** (human): the web UI shows the contract with Approve / Reject.
-  Reject with a comment sends it back to `write_contract`.
+- **`approve_contract`** (human): works like a chat. The web UI shows the contract, a comment
+  box with **Send**, and **Approve** / **Cancel run**. A comment sends the run back to
+  `write_contract`, which gets all comments so far. (Decided 2026-12-21: no "Reject" button;
+  the user found it unclear. A comment = a new round; Cancel = the real "no".)
 - **`generate_code`** (model): OpenCode writes the dbt model for the silver table
   (raw text → typed columns) and dbt tests (`not_null`, `unique` on the key).
   Check (code): files exist; `dbt parse` passes.
 
-Generated files go to a workspace folder (for example `output/<table>/`), outside this repo's code.
+Generated files go to `output/<table>/` (git-ignored). That folder is a small dbt project.
 
-#### Phase 2: open questions (answer these first, ask the user if not clear)
+#### Phase 2: how the open questions were answered
 
-- **How the engine calls OpenCode.** Option A: an `opencode` server in its own container,
-  called over HTTP (`opencode serve`). Option B: install OpenCode in the engine container and
-  run it as a command. Check the OpenCode docs before choosing. OpenCode is not installed on
-  the user's Mac; it only needs to run in Docker.
-- **Where dbt runs.** Install `dbt-postgres` in the engine container, or run dbt as its own service.
-- **Going back a step.** Today the engine only moves forward. Reject on `approve_contract` must send
-  the run back to `write_contract` (with the human's comment as input). `engine.py` needs a small change.
-- **A new human answer.** Today `answer()` only knows `retry` and `cancel`. Add `approve` and
-  `reject` (with a comment), and buttons for them in the web UI.
-- **docker-compose.yml changes.** Add `env_file: .env` so `ANTHROPIC_API_KEY` reaches the
-  containers, and mount an `output/` folder for generated code (add `output/` to `.gitignore`).
-- **The user must create `.env`** in the project root with `ANTHROPIC_API_KEY=...`.
-  It does not exist yet. Remind the user; never ask them to paste the key into the chat.
+- **OpenCode:** its own container, HTTP API (see Decisions).
+- **dbt:** in the engine container (see Decisions).
+- **Going back a step:** a human step has `back_to="write_contract"`. A comment sets `step_index`
+  back to that step. Comments are saved as a list in `artifacts["approve_contract"]["comments"]`,
+  and `write_contract` adds all of them (and the current contract) to the agent's task.
+- **Human answers:** `answer()` knows `retry`, `cancel`, `approve`, `comment` (needs text).
+- **docker-compose:** `env_file: .env` only on `opencode` (the engine never needs the key).
+  `output/` is mounted in both `engine` and `opencode` at `/output`.
+- **`.env`:** exists, but `ANTHROPIC_API_KEY` is empty. The user fills it in. Never ask for the key in chat.
+- **Temporary credential** (2026-12-21, user's choice): until the user sets up a proper key, use the
+  `ant auth login` access token. `scripts/use-ant-token.sh` writes it to `.env` as
+  `ANTHROPIC_AUTH_TOKEN`; `opencode.json` passes it as `authToken` (sent as `Authorization: Bearer`).
+  Tested: with only the token set, OpenCode sends the Bearer header; with only the key set, it
+  sends `x-api-key`. The token expires: run the script again, then Retry.
+
+#### Phase 2: next
+
+- **To discuss:** column renames in the contract (for example an optional `source:` field per
+  column, new names in snake_case). Today a comment like "rename is_active" cannot work: the
+  check needs the contract names to match the raw columns.
+
+- Run `customers.csv` and `orders.csv` with the real model. Tune the prompts in `steps.py` if needed.
+- Idea: give the agent the last check message when a try fails, so the next try can fix it.
 
 ### Phase 3: run the pipeline and publish
 

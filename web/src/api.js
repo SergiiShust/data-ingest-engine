@@ -22,6 +22,7 @@ export const api = {
     call("POST", "/runs", { workflow, file_name: fileName }),
   advance: (id) => call("POST", `/runs/${id}/advance`),
   runAll: (id) => call("POST", `/runs/${id}/run`),
-  answer: (id, action) => call("POST", `/runs/${id}/answer`, { action }),
+  answer: (id, action, comment) =>
+    call("POST", `/runs/${id}/answer`, { action, comment }),
   preview: (id) => call("GET", `/runs/${id}/preview`),
 };

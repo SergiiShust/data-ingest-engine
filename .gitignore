@@ -1,3 +1,5 @@
 node_modules/
 __pycache__/
 .env
+# Code that the AI agent generates (phase 2+). It is not part of this repo.
+output/

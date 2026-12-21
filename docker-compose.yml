@@ -27,14 +27,32 @@ services:
     environment:
       DATABASE_URL: postgresql://engine:engine@postgres:5432/warehouse
       LANDING_DIR: /landing
+      OUTPUT_DIR: /output                  # generated code goes here
+      OPENCODE_URL: http://opencode:4096   # the AI agent server
+      DBT_PASSWORD: engine                 # read by the generated profiles.yml
+      DO_NOT_TRACK: "1"                    # dbt: do not send usage data
     volumes:
       - ./landing:/landing:ro      # CSV files to ingest (read only)
+      - ./output:/output           # generated code (contract, dbt models)
       - ./engine/app:/code/app     # live code reload while you edit
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
+      opencode:
+        condition: service_started
+
+  # OpenCode: the AI coding agent, as an HTTP server (only the engine calls it).
+  # It is the ONLY service that gets the Anthropic API key and talks to the model.
+  # The engine itself never calls the model.
+  opencode:
+    build: ./opencode
+    env_file: .env                 # ANTHROPIC_API_KEY=... (never commit this file)
+    volumes:
+      - ./output:/output           # the same folder as in the engine
+      # The model and the agent's permissions: one file, read when OpenCode starts.
+      - ./opencode/opencode.json:/root/.config/opencode/opencode.json:ro
 
   # React web UI. It sends /api/* calls to the engine.
   web:

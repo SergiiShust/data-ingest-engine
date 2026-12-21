@@ -6,25 +6,35 @@ Every step has two functions:
   - check(result, state) looks at the result and says if it is good.
 
 The check looks at the RESULT, not at HOW it was made.
-So a step can be done by code, by a model (later), or by hand,
+So a step can be done by code, by a model, or by hand,
 and the same check still works.
 
-Phase 1 steps are plain code. No model is used yet.
+Phase 1 steps (pick_file, profile_source, load_raw) are plain code.
+Phase 2 steps (write_contract, generate_code) ask the AI agent (OpenCode)
+to write files. Their checks are still plain code.
+A human step (approve_contract) has no run or check: the human's answer is the check.
+The human can approve, or send a comment; a comment sends the run back one step.
 """
 
 import csv
+import json
 import os
+import subprocess
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
+import yaml
 from psycopg import sql
 
 from .db import connect
+from .opencode import ask_agent
 
 LANDING_DIR = Path(os.environ.get("LANDING_DIR", "/landing"))
+# Generated code goes here: one folder per table, for example /output/customers/
+OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/output"))
 
 
 @dataclass
@@ -36,10 +46,13 @@ class CheckResult:
 @dataclass
 class Step:
     name: str
-    run: Callable    # run(state) -> dict
-    check: Callable  # check(result, state) -> CheckResult
+    run: Callable | None = None    # run(state) -> dict  (None for a human step)
+    check: Callable | None = None  # check(result, state) -> CheckResult  (None for a human step)
     who: str = "code"        # who does the work: "code", "model" or "human"
     max_attempts: int = 3    # after this many failures we ask a human
+    # Only for human steps:
+    question: str | None = None  # what we ask the human
+    back_to: str | None = None   # on a comment, the run goes back to this step
 
 
 # ---------------------------------------------------------------------------
@@ -243,3 +256,318 @@ def check_raw_loaded(result, state) -> CheckResult:
     if actual != expected:
         return CheckResult(False, f"Table has {actual} rows, file has {expected}")
     return CheckResult(True, f"{actual} rows in {result['raw_table']}")
+
+
+# ===========================================================================
+# Phase 2: the AI agent writes a contract and dbt code.
+# The agent only writes files. Code below reads the files and checks them.
+# ===========================================================================
+
+# Types that a contract may use. They are all real Postgres types.
+KNOWN_TYPES = {"text", "integer", "bigint", "numeric", "boolean", "date", "timestamp"}
+
+
+def table_folder(state) -> Path:
+    """The folder for one table's generated files, for example /output/customers."""
+    return OUTPUT_DIR / state.artifacts["profile_source"]["table_name"]
+
+
+def read_text(path: Path) -> str | None:
+    """The file's text, or None if the file is not there."""
+    return path.read_text() if path.exists() else None
+
+
+# ---------------------------------------------------------------------------
+# Step 4: write_contract (model)
+# The agent writes contract.yml: table, columns, types, primary key, nullable.
+# ---------------------------------------------------------------------------
+
+CONTRACT_TASK = """\
+You are a data engineer. Write a data contract for one source table.
+
+Write exactly ONE file: contract.yml, in the current folder. Do not create other files.
+
+The data is in the Postgres table raw.{table}. All its columns are TEXT,
+and empty values are NULL. This is the profile of the source CSV file (JSON):
+
+{profile}
+
+contract.yml must be YAML with exactly this shape:
+
+table: {table}
+source: raw.{table}
+description: <one sentence about the table>
+primary_key: <the column name that is unique for every row>
+columns:
+  - name: <column_name, exactly as in the profile>
+    type: <one of: {types}>
+    nullable: <true or false>
+    description: <short text>
+
+Rules:
+- List EVERY column from the profile, with the same column_name. Add no other columns.
+- Use the guessed type from the profile, unless you have a good reason not to.
+- The primary_key column must have nullable: false.
+- nullable: false only for columns with empty_count 0.
+"""
+
+FEEDBACK_TASK = """
+A human reviewed your contract and asked for changes.
+Their comments, oldest first (the last one is new; the earlier ones still apply):
+
+{comments}
+
+Your current contract is:
+
+{previous}
+
+Write a new contract.yml that follows ALL the comments and still follows the rules above.
+"""
+
+
+def write_contract(state) -> dict:
+    profile = state.artifacts["profile_source"]
+    folder = table_folder(state)
+    contract_path = folder / "contract.yml"
+
+    # Delete the old file first. So the check can never see an old contract
+    # by mistake when the agent did not write a new one.
+    folder.mkdir(parents=True, exist_ok=True)
+    contract_path.unlink(missing_ok=True)
+
+    task = CONTRACT_TASK.format(
+        table=profile["table_name"],
+        profile=json.dumps(profile, indent=2),
+        types=", ".join(sorted(KNOWN_TYPES)),
+    )
+    # If the human sent comments, add all of them (and the current contract) to the task.
+    comments = (state.artifacts.get("approve_contract") or {}).get("comments", [])
+    if comments:
+        task += FEEDBACK_TASK.format(
+            comments="\n".join(f"{n}. {c}" for n, c in enumerate(comments, start=1)),
+            previous=state.artifacts["write_contract"]["contract_yaml"],
+        )
+
+    reply = ask_agent(folder, task, title=f"write_contract {profile['table_name']}")
+    return {
+        "contract_path": str(contract_path),
+        "contract_yaml": read_text(contract_path),  # None if the agent wrote nothing
+        "agent_reply": reply[:2000],                # only for people to read
+    }
+
+
+def check_contract(result, state) -> CheckResult:
+    profile = state.artifacts["profile_source"]
+
+    # 1. The file is there and is valid YAML.
+    if result["contract_yaml"] is None:
+        return CheckResult(False, "The agent did not write contract.yml")
+    try:
+        contract = yaml.safe_load(result["contract_yaml"])
+    except yaml.YAMLError as error:
+        return CheckResult(False, f"contract.yml is not valid YAML: {error}")
+    if not isinstance(contract, dict) or not isinstance(contract.get("columns"), list):
+        return CheckResult(False, "contract.yml needs a 'columns' list")
+
+    # 2. The right table, and the same columns as the CSV file (no more, no less).
+    if contract.get("table") != profile["table_name"]:
+        return CheckResult(False, f"table should be '{profile['table_name']}'")
+    columns = contract["columns"]
+    names = [c.get("name") for c in columns if isinstance(c, dict)]
+    expected = [c["column_name"] for c in profile["columns"]]
+    missing = sorted(set(expected) - set(names))
+    extra = sorted(set(names) - set(expected))
+    if missing or extra or len(names) != len(expected):
+        return CheckResult(False, f"Columns do not match the CSV. Missing: {missing}, extra: {extra}")
+
+    # 3. Every column has a known type and a true/false nullable.
+    for column in columns:
+        if column.get("type") not in KNOWN_TYPES:
+            return CheckResult(False, f"Column {column['name']}: unknown type {column.get('type')!r}")
+        if not isinstance(column.get("nullable"), bool):
+            return CheckResult(False, f"Column {column['name']}: nullable must be true or false")
+
+    # 4. A primary key is set, and it is one of the columns.
+    key = contract.get("primary_key")
+    if key not in names:
+        return CheckResult(False, f"primary_key {key!r} is not one of the columns")
+
+    # 5. Check the contract against the REAL data in the raw table.
+    #    We do not trust the agent: we ask Postgres.
+    problems = check_contract_against_data(contract, f"raw.{profile['table_name']}")
+    if problems:
+        return CheckResult(False, "Contract does not fit the data: " + "; ".join(problems))
+
+    return CheckResult(True, f"Contract OK: {len(columns)} columns, primary key {key}")
+
+
+def check_contract_against_data(contract: dict, raw_table: str) -> list[str]:
+    """Return a list of problems. An empty list means the contract fits the data."""
+    schema, table = raw_table.split(".")
+    table_id = sql.Identifier(schema, table)
+    problems = []
+    with connect() as conn:
+        for column in contract["columns"]:
+            col = sql.Identifier(column["name"])
+            # pg_input_is_valid('abc', 'integer') is false: the value cannot be cast.
+            row = conn.execute(
+                sql.SQL(
+                    "SELECT count(*) FILTER (WHERE {c} IS NOT NULL"
+                    "                        AND NOT pg_input_is_valid({c}, %s)) AS bad_values,"
+                    "       count(*) FILTER (WHERE {c} IS NULL) AS nulls"
+                    "  FROM {t}"
+                ).format(c=col, t=table_id),
+                (column["type"],),
+            ).fetchone()
+            if row["bad_values"]:
+                problems.append(f"{row['bad_values']} values in {column['name']} are not {column['type']}")
+            if not column["nullable"] and row["nulls"]:
+                problems.append(f"{column['name']} is nullable: false, but has {row['nulls']} empty values")
+
+        # The primary key must be unique.
+        key = sql.Identifier(contract["primary_key"])
+        row = conn.execute(
+            sql.SQL("SELECT count(*) AS n, count(DISTINCT {k}) AS n_distinct FROM {t}").format(
+                k=key, t=table_id
+            )
+        ).fetchone()
+        if row["n"] != row["n_distinct"]:
+            problems.append(f"primary key {contract['primary_key']} is not unique")
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Step 6: generate_code (model)
+# The engine writes the fixed dbt files (project, connection, source).
+# The agent writes the parts that need thinking: the model SQL and its tests.
+# ---------------------------------------------------------------------------
+
+CODE_TASK = """\
+You are a data engineer. This folder is a dbt project (dbt Core, Postgres).
+The files dbt_project.yml, profiles.yml, models/sources.yml and contract.yml already exist.
+Do NOT change them.
+
+Write exactly TWO files:
+
+1. models/{table}.sql
+   A dbt model that selects from {{{{ source('raw', '{table}') }}}}
+   and casts every column to the type in the contract, for example
+   cast(customer_id as integer) as customer_id.
+   Select only the columns in the contract, with the same names.
+
+2. models/schema.yml
+   version: 2, with one model named {table}. List every column with its description.
+   Add data_tests: unique and not_null on the primary key ({key}),
+   and not_null on every column with nullable: false.
+
+The approved contract (contract.yml):
+
+{contract}
+"""
+
+
+def generate_code(state) -> dict:
+    contract_yaml = state.artifacts["write_contract"]["contract_yaml"]
+    contract = yaml.safe_load(contract_yaml)
+    table = contract["table"]
+    folder = table_folder(state)
+    models = folder / "models"
+    models.mkdir(parents=True, exist_ok=True)
+
+    # Fixed files: plain code writes them, so the agent cannot get them wrong.
+    write_dbt_project_files(folder, table)
+
+    # Delete the agent's old files, so the check never sees an old version.
+    sql_path = models / f"{table}.sql"
+    schema_path = models / "schema.yml"
+    sql_path.unlink(missing_ok=True)
+    schema_path.unlink(missing_ok=True)
+
+    task = CODE_TASK.format(table=table, key=contract["primary_key"], contract=contract_yaml)
+    reply = ask_agent(folder, task, title=f"generate_code {table}")
+    return {
+        "folder": str(folder),
+        "model_sql": read_text(sql_path),
+        "schema_yml": read_text(schema_path),
+        "agent_reply": reply[:2000],
+    }
+
+
+def write_dbt_project_files(folder: Path, table: str) -> None:
+    """The dbt files that are always the same. Only the table name changes."""
+    dbt_project = {
+        "name": table,
+        "version": "1.0",
+        "profile": "warehouse",
+        "model-paths": ["models"],
+        # Every model becomes a real table (not a view).
+        "models": {table: {"+materialized": "table"}},
+    }
+    # How dbt connects to Postgres. The tables go to the "silver" schema.
+    # The password comes from an environment variable, so it is not in the file.
+    profiles = {
+        "warehouse": {
+            "target": "dev",
+            "outputs": {
+                "dev": {
+                    "type": "postgres",
+                    "host": "postgres",
+                    "port": 5432,
+                    "user": "engine",
+                    "password": "{{ env_var('DBT_PASSWORD') }}",
+                    "dbname": "warehouse",
+                    "schema": "silver",
+                    "threads": 1,
+                }
+            },
+        }
+    }
+    # The raw table is a dbt "source": data that dbt reads but does not build.
+    sources = {
+        "version": 2,
+        "sources": [{"name": "raw", "schema": "raw", "tables": [{"name": table}]}],
+    }
+    (folder / "dbt_project.yml").write_text(yaml.safe_dump(dbt_project, sort_keys=False))
+    (folder / "profiles.yml").write_text(yaml.safe_dump(profiles, sort_keys=False))
+    (folder / "models" / "sources.yml").write_text(yaml.safe_dump(sources, sort_keys=False))
+
+
+def check_code(result, state) -> CheckResult:
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+    table, key = contract["table"], contract["primary_key"]
+
+    # 1. Both files are there.
+    if result["model_sql"] is None:
+        return CheckResult(False, f"The agent did not write models/{table}.sql")
+    if result["schema_yml"] is None:
+        return CheckResult(False, "The agent did not write models/schema.yml")
+
+    # 2. Every contract column is in the SQL.
+    missing = [c["name"] for c in contract["columns"] if c["name"] not in result["model_sql"]]
+    if missing:
+        return CheckResult(False, f"Columns missing in {table}.sql: {missing}")
+
+    # 3. The tests: unique and not_null on the primary key.
+    try:
+        schema = yaml.safe_load(result["schema_yml"])
+        model = next(m for m in schema["models"] if m["name"] == table)
+        key_column = next(c for c in model["columns"] if c["name"] == key)
+    except (yaml.YAMLError, KeyError, TypeError, StopIteration):
+        return CheckResult(False, f"schema.yml must have model '{table}' with column '{key}'")
+    # dbt accepts "data_tests" (new name) and "tests" (old name).
+    tests = key_column.get("data_tests") or key_column.get("tests") or []
+    test_names = {t if isinstance(t, str) else next(iter(t)) for t in tests}
+    if not {"unique", "not_null"} <= test_names:
+        return CheckResult(False, f"Primary key {key} needs the tests unique and not_null")
+
+    # 4. dbt itself reads the whole project. If it can parse it, the code is valid dbt.
+    folder = result["folder"]
+    parse = subprocess.run(
+        ["dbt", "parse", "--no-use-colors", "--project-dir", folder, "--profiles-dir", folder],
+        capture_output=True, text=True, timeout=300,
+    )
+    if parse.returncode != 0:
+        last_lines = " | ".join(parse.stdout.strip().splitlines()[-5:])
+        return CheckResult(False, f"dbt parse failed: {last_lines}")
+
+    return CheckResult(True, f"dbt parse OK: models/{table}.sql + tests on {key}")

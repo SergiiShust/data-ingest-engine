@@ -1,7 +1,10 @@
 # How the Data Ingest Engine works
 
 This document explains what the app does, step by step, in simple words.
-It describes **phase 1**: a CSV file goes into Postgres. No AI model is used yet.
+
+- **Phase 1:** a CSV file goes into Postgres. Plain code, no AI model.
+- **Phase 2:** an AI coding agent (OpenCode, with Claude) writes a **contract** for the table.
+  You approve it. Then the agent writes **dbt code** for a typed table. Code checks every result.
 
 ---
 
@@ -27,28 +30,48 @@ Why this way?
 
 ## 2. The parts (Docker services)
 
-Everything runs in Docker. `docker-compose.yml` starts 3 services:
+Everything runs in Docker. `docker-compose.yml` starts 4 services:
 
-| Service    | What it is                     | Address                        |
-|------------|--------------------------------|--------------------------------|
-| `postgres` | The database                   | `localhost:5433`               |
-| `engine`   | Python state machine + API     | http://localhost:8000/docs     |
-| `web`      | React web page                 | http://localhost:5173          |
+| Service    | What it is                                | Address                        |
+|------------|-------------------------------------------|--------------------------------|
+| `postgres` | The database                              | `localhost:5433`               |
+| `engine`   | Python state machine + API (+ dbt)        | http://localhost:8000/docs     |
+| `web`      | React web page                            | http://localhost:5173          |
+| `opencode` | The AI coding agent, as an HTTP server    | only inside Docker: `http://opencode:4096` |
 
-And one folder:
+And two folders:
 
 - `landing/`: the **landing zone**. Put CSV files here. The engine can read them,
   but it cannot change them (the folder is mounted read-only).
+- `output/`: the **generated files**, one folder per table (for example `output/customers/`).
+  Both the engine and OpenCode see it as `/output`. It is not part of this git repo.
 
 How they talk to each other:
 
 ```
 Browser  ──>  web (React)  ──/api/...──>  engine (Python)  ──>  postgres
+                                              │   │
+                                              │   └── reads CSV files from landing/
                                               │
-                                              └── reads CSV files from landing/
+                                              └──HTTP──>  opencode  ──>  Claude (Anthropic API)
+                                                             │
+                                                             └── writes files to output/<table>/
 ```
 
 The web page never talks to the database. It only calls the engine API.
+
+**Only `opencode` talks to the model.** It is the only container that gets
+`ANTHROPIC_API_KEY` (from `.env`). The engine never calls the model itself.
+
+Two ways to give OpenCode access (set only one in `.env`):
+
+- `ANTHROPIC_API_KEY`: a Developer API key from the Claude Console. The normal way.
+- `ANTHROPIC_AUTH_TOKEN`: a **temporary** token from your `ant auth login` sign-in.
+  Run `sh scripts/use-ant-token.sh` to put it in `.env` and restart OpenCode.
+  The token expires after a while. Then a model step fails with an auth error:
+  run the script again and press **Retry**.
+
+`opencode/opencode.json` reads both (`apiKey` and `authToken`). An empty one is ignored.
 
 ---
 
@@ -135,17 +158,45 @@ does not crash.
 When the status is `waiting_for_human`, the engine does nothing. It just waits.
 Nothing is kept in memory while it waits, so you can even restart Docker.
 
-The web page shows the question and two buttons:
+There are two reasons to wait for a human:
+
+**A. A step failed 3 times.** The web page shows the question and two buttons:
 
 - **Retry**: you fixed the problem (for example, you fixed the CSV file).
   The status goes back to `running`, and the step gets 3 new tries.
 - **Cancel**: the status becomes `cancelled`. The run is finished.
 
+**B. The run reached a human step** (`approve_contract`). A human step has no code to run.
+`advance()` only sets `status = waiting_for_human` and writes the step's question.
+It works like a chat. The web page shows the contract, your earlier comments,
+a comment box, and these buttons:
+
+- **Send** (your comment): the run **goes back** to the step in `back_to` (`write_contract`).
+  Your comment is added to a list in `artifacts["approve_contract"]["comments"]`.
+  `write_contract` gives the agent **all** your comments (oldest first) and the current contract.
+  The agent writes a new version, the check looks at it, and you are asked again.
+  You can send as many comments as you like. The page does all of this with one click.
+- **Approve**: the contract is good. `approved` becomes `true`, and the run goes on to the
+  next step. Approve is off while the comment box has text you did not send,
+  so a comment is never lost.
+- **Cancel run**: as above. This is the real "no": the run stops.
+
+For a human step, **your answer is the check**.
+
 ---
 
-## 5. The steps of `create_model` (phase 1)
+## 5. The steps of `create_model`
 
 All steps are in `engine/app/steps.py`. The order is in `engine/app/workflows.py`.
+
+| # | Step               | Who    | Phase |
+|---|--------------------|--------|-------|
+| 1 | `pick_file`        | code   | 1     |
+| 2 | `profile_source`   | code   | 1     |
+| 3 | `load_raw`         | code   | 1     |
+| 4 | `write_contract`   | model  | 2     |
+| 5 | `approve_contract` | human  | 2     |
+| 6 | `generate_code`    | model  | 2     |
 
 ### Step 1: `pick_file`
 
@@ -173,6 +224,91 @@ All steps are in `engine/app/steps.py`. The order is in `engine/app/workflows.py
 - **Checks:** counts the rows **in the database table** and compares with the row count
   from step 2. We do not trust the step's own number. We look at the real result.
 
+### How a model step works
+
+A model step does not call the model itself. It gives **OpenCode** a task in plain words
+(see `engine/app/opencode.py`):
+
+1. `POST /session?directory=/output/<table>`: a new, empty session in the table's folder.
+   A new session every time, so the agent sees **only this step's input**.
+2. `POST /session/<id>/message` with the task. OpenCode calls Claude, Claude reads and writes
+   files in the folder, and the call returns when the agent is done (it can take a minute or two).
+
+Then the step reads the files, and the **check (plain code)** decides if they are good.
+Before it starts, the step deletes the agent's old files, so the check never sees an old file
+by mistake.
+
+If OpenCode returns an error (for example, a missing API key), the step crashes, and that
+counts as a failed try. After 3 tries, the engine asks you.
+
+What the agent may do is set in `opencode/opencode.json`: it may **read and edit files**.
+It may **not** run shell commands, use the web, leave its folder, or ask questions
+(a question would make it wait forever). The model is set in the same file.
+
+### Step 4: `write_contract` (model)
+
+- **Does:** gives the agent the profile from step 2 and asks it to write `contract.yml`:
+  ```yaml
+  table: customers
+  source: raw.customers
+  description: One row per customer.
+  primary_key: customer_id
+  columns:
+    - name: customer_id
+      type: integer          # text, integer, bigint, numeric, boolean, date or timestamp
+      nullable: false
+      description: Unique id of the customer.
+  ```
+  If you sent comments, the task also has all your comments and the current contract.
+- **Checks:**
+  - the file is there, and it is valid YAML
+  - the table name is right, and the columns are **exactly** the CSV columns
+  - every type is a known type, every `nullable` is true or false
+  - the primary key is one of the columns
+  - **the contract fits the real data** in `raw.<table>`. The check asks Postgres:
+    can every value be cast to its type (`pg_input_is_valid(value, 'integer')`)?
+    Does a `nullable: false` column have no empty values? Is the primary key unique?
+
+### Step 5: `approve_contract` (human)
+
+- **Does:** nothing. The run waits for you (see 4.3 B).
+- **Checks:** you do: Approve, or send a comment for a new version.
+
+### Step 6: `generate_code` (model)
+
+The folder `output/<table>/` becomes a small **dbt project**.
+
+- **Does:**
+  1. Plain code writes the files that are always the same: `dbt_project.yml`,
+     `profiles.yml` (how to connect to Postgres; the tables go to schema `silver`), and
+     `models/sources.yml` (says that `raw.<table>` is a source).
+  2. The agent writes the files that need thinking:
+     - `models/<table>.sql`: selects from `raw.<table>` and casts each column to its type
+     - `models/schema.yml`: column descriptions, and dbt tests: `unique` + `not_null` on
+       the primary key, `not_null` on every `nullable: false` column
+- **Checks:**
+  - both files are there
+  - every contract column is in the SQL
+  - `schema.yml` has the tests `unique` and `not_null` on the primary key
+  - **`dbt parse` passes.** dbt reads the whole project. If something is wrong
+    (bad YAML, a wrong `ref`, bad Jinja), it fails, and the check shows dbt's error.
+
+`dbt parse` only reads the code. It does not build the table yet. That is phase 3 (`dbt build`).
+
+After a run, the folder looks like this:
+
+```
+output/customers/
+  contract.yml        written by the agent (step 4), approved by you (step 5)
+  dbt_project.yml     written by code
+  profiles.yml        written by code
+  models/
+    sources.yml       written by code
+    customers.sql     written by the agent (step 6)
+    schema.yml        written by the agent (step 6)
+  target/, logs/      written by dbt parse
+```
+
 ### What gets saved
 
 After a successful run, `artifacts` looks like this (shortened):
@@ -183,7 +319,12 @@ After a successful run, `artifacts` looks like this (shortened):
   "profile_source": { "table_name": "customers", "row_count": 15,
                       "columns": [{ "column_name": "customer_id", "type": "integer", ... }],
                       "bad_row_lines": [] },
-  "load_raw":       { "raw_table": "raw.customers", "rows_loaded": 15 }
+  "load_raw":       { "raw_table": "raw.customers", "rows_loaded": 15 },
+  "write_contract": { "contract_path": "/output/customers/contract.yml",
+                      "contract_yaml": "table: customers\n...", "agent_reply": "..." },
+  "approve_contract": { "approved": true, "comment": null },
+  "generate_code":  { "folder": "/output/customers", "model_sql": "select ...",
+                      "schema_yml": "version: 2\n...", "agent_reply": "..." }
 }
 ```
 
@@ -217,8 +358,13 @@ http://localhost:5173
 - **Left:** start a new run (pick a workflow and a file), and the list of all runs with
   their status.
 - **Right:** the selected run:
-  - the steps: `✓` finished, `▶` current, `·` not started, and the number of failed tries
+  - the steps: `✓` finished, `▶` current, `·` not started, the number of failed tries,
+    and `(model)` or `(human)` for steps that are not plain code
   - buttons: **Next step**, **Run to the end** (or **Retry** / **Cancel** when stuck)
+  - at `approve_contract`: your earlier comments, the contract, a comment box with **Send**,
+    and **Approve** / **Cancel run**. In History, a comment shows as `💬 comment`.
+    **Run to the end** stops here and waits for you.
+  - **Contract** and **Generated dbt code**, when they exist
   - **History:** every try, with passed / failed and the message
   - **Data:** the first 20 rows of the loaded raw table
   - **Saved state:** the `artifacts` JSON, exactly as stored in the database
@@ -232,13 +378,13 @@ The web page uses these endpoints. You can try them all at http://localhost:8000
 | Method | Path                        | What it does                                   |
 |--------|-----------------------------|------------------------------------------------|
 | GET    | `/api/files`                | CSV files in `landing/`                        |
-| GET    | `/api/workflows`            | Workflows and their step names                 |
+| GET    | `/api/workflows`            | Workflows and their steps (`name`, `who`)      |
 | GET    | `/api/runs`                 | All runs, newest first                         |
 | POST   | `/api/runs`                 | Start a run: `{"workflow": ..., "file_name": ...}` |
 | GET    | `/api/runs/{id}`            | One run + its history                          |
 | POST   | `/api/runs/{id}/advance`    | Do one step try                                |
 | POST   | `/api/runs/{id}/run`        | Keep going until done or a human is needed     |
-| POST   | `/api/runs/{id}/answer`     | Human answer: `{"action": "retry"}` or `"cancel"` |
+| POST   | `/api/runs/{id}/answer`     | Human answer: `{"action": "retry" \| "cancel" \| "approve" \| "comment", "comment": "..."}` |
 | GET    | `/api/runs/{id}/preview`    | First 20 rows of the raw table                 |
 
 ---
@@ -253,6 +399,11 @@ engine/app/
   state.py       load and save one row of engine.runs; the history log
   db.py          database connection; creates the tables on start
   main.py        the HTTP API (thin: it only calls engine.py and state.py)
+  opencode.py    give one task to the OpenCode server and wait for it
+
+opencode/
+  Dockerfile     the OpenCode server image (version pinned)
+  opencode.json  the model, the API key (from .env) and what the agent may do
 
 web/src/
   App.jsx        the whole web page
@@ -294,6 +445,20 @@ It appears in the web page's workflow list. Ideas for later:
 Each `Step` has `max_attempts=3`. Change it per step, for example
 `Step("x", run=..., check=..., max_attempts=5)`.
 
+### Add a human step
+
+```python
+Step("approve_x", who="human", question="Is X good?", back_to="make_x"),
+```
+
+`back_to` is the step the run goes back to when the human sends a comment. That step can read
+all comments from `state.artifacts["approve_x"]["comments"]` (a list, oldest first).
+
+### Change the model or the agent's permissions
+
+Edit `opencode/opencode.json` (for example `"model": "anthropic/claude-opus-5-5"`),
+then restart OpenCode: `docker compose restart opencode`.
+
 Code changes in `engine/app/` and `web/src/` reload by themselves. No restart is needed.
 
 ---
@@ -305,6 +470,7 @@ docker compose up -d --build     # start (or rebuild after changing requirements
 docker compose down              # stop
 docker compose down -v           # stop AND delete the database (start clean)
 docker compose logs -f engine    # see the engine's logs
+docker compose logs -f opencode  # see the agent's logs
 
 # open a SQL shell in the database
 docker compose exec postgres psql -U engine -d warehouse
@@ -316,10 +482,6 @@ docker compose exec postgres psql -U engine -d warehouse
 
 ## 12. What comes next
 
-- **Phase 2:** OpenCode (an AI coding agent) writes the data model (a "contract":
-  tables, columns, types, keys) and the SQL/dbt code. A new **human approve** step:
-  you approve the contract in the web page before code is written.
-  The model only works **inside** a step, and its result still goes through a check.
 - **Phase 3:** dbt builds typed `silver` tables from `raw`. Airflow runs dbt.
   The generated code is saved to a local git repository.
 
@@ -335,4 +497,9 @@ docker compose exec postgres psql -U engine -d warehouse
 - **State:** where a run is right now. Stored in `engine.runs`.
 - **Artifacts:** the saved results of finished steps.
 - **Raw layer:** data exactly as it came, all text.
-- **Silver layer:** cleaned, typed data (later).
+- **Silver layer:** cleaned, typed data (built by dbt in phase 3).
+- **Contract:** a YAML file that says what the table should look like: columns, types,
+  primary key, which columns may be empty.
+- **OpenCode:** an open-source AI coding agent. It reads and writes files, and uses Claude.
+- **dbt:** a tool that turns SQL `select` files into tables, and tests them.
+- **Human step:** a step that a person does (Approve, or a comment for a new version). It has no code to run.
