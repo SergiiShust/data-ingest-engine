@@ -15,7 +15,7 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 - **Modeling / pipeline tool:** dbt Core in place of Coalesce.
 - **Orchestration:** Airflow, added in phase 3 (not before).
 - **AI agent:** OpenCode, with an **Anthropic API key** for now (`ANTHROPIC_API_KEY` in `.env`,
-  never committed). Later: Claude in Microsoft Foundry (see below).
+  never committed). We do not use Microsoft Foundry.
 - **Output of generated code:** a **local git repository** (no GitHub yet).
 - **Linear:** not needed. The web UI is the way in. The engine must not depend on Linear.
 - **Web UI:** React (Vite). **Engine:** Python (FastAPI).
@@ -69,6 +69,22 @@ New steps in `create_model`, after `load_raw`:
 
 Generated files go to a workspace folder (for example `output/<table>/`), outside this repo's code.
 
+#### Phase 2: open questions (answer these first, ask the user if not clear)
+
+- **How the engine calls OpenCode.** Option A: an `opencode` server in its own container,
+  called over HTTP (`opencode serve`). Option B: install OpenCode in the engine container and
+  run it as a command. Check the OpenCode docs before choosing. OpenCode is not installed on
+  the user's Mac; it only needs to run in Docker.
+- **Where dbt runs.** Install `dbt-postgres` in the engine container, or run dbt as its own service.
+- **Going back a step.** Today the engine only moves forward. Reject on `approve_contract` must send
+  the run back to `write_contract` (with the human's comment as input). `engine.py` needs a small change.
+- **A new human answer.** Today `answer()` only knows `retry` and `cancel`. Add `approve` and
+  `reject` (with a comment), and buttons for them in the web UI.
+- **docker-compose.yml changes.** Add `env_file: .env` so `ANTHROPIC_API_KEY` reaches the
+  containers, and mount an `output/` folder for generated code (add `output/` to `.gitignore`).
+- **The user must create `.env`** in the project root with `ANTHROPIC_API_KEY=...`.
+  It does not exist yet. Remind the user; never ask them to paste the key into the chat.
+
 ### Phase 3: run the pipeline and publish
 
 - **`run_pipeline`**: dbt builds `silver.<table>` from `raw.<table>`. Check: `dbt build` passes (tests too).
@@ -83,18 +99,3 @@ Generated files go to a workspace folder (for example `output/<table>/`), outsid
 - Skills: keep them as `SKILL.md` files in a skills repo that the agent reads from disk.
   *(Check where OpenCode expects skill files.)*
 
----
-
-## Later: switch from the Anthropic API to Claude in Microsoft Foundry
-
-- Foundry serves Claude with the same Messages API at
-  `https://{resource}.services.ai.azure.com/anthropic/v1`.
-- It accepts the `x-api-key` header (or `api-key`, or an Entra ID token), so requests look the same.
-- The model name is the Foundry **deployment name** (by default the model id, for example `claude-sonnet-5-5`).
-- The change is **only config**: in `opencode/opencode.json`, point the Anthropic provider's
-  base URL to Foundry and use the Foundry key from `.env`. The engine code does not change,
-  because only OpenCode talks to the model. *(Check the exact OpenCode setting name.)*
-- Not on Foundry: Batches API. Not on "Hosted on Azure": the API-side Agent Skills and Files API.
-  We don't use them: our skills are local files, which work with any endpoint.
-- Needed from Azure: a Foundry resource name, one Claude deployment, and its key (or Entra ID login).
-- Docs: https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry

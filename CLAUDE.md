@@ -4,8 +4,10 @@ A learning PoC: a Python state machine that turns CSV files from a landing folde
 Postgres tables, a data model and pipeline code, step by step. Some steps will use the
 OpenCode agent with Claude.
 
-- Plan, decisions and phases: `docs/PLAN.md` (read it first; it says which phase is next)
-- How the current code works: `docs/HOW-IT-WORKS.md`
+These two files are loaded with this one (the `@` imports them):
+
+- Plan, decisions, phases and open questions (says which phase is next): @docs/PLAN.md
+- How the current code works: @docs/HOW-IT-WORKS.md
 
 ## How the user wants it
 
@@ -23,8 +25,8 @@ OpenCode agent with Claude.
 - Every step has a `run` and a `check`. The check is code and looks at the **result**, not the method.
 - Max 3 tries per step, then status `waiting_for_human` with a question.
 - The AI model is called **only inside a step**, gets only that step's input, and its output is always checked by code.
-- The engine never calls the model directly; only OpenCode does. Keep the model provider config in
-  one file, so we can move from the Anthropic API to Microsoft Foundry by changing config only.
+- The engine never calls the model directly; only OpenCode does. The model is Claude via the Anthropic API
+  (not Microsoft Foundry). Keep the model config in one file: `opencode/opencode.json`.
 - Workflows are lists of steps in `engine/app/workflows.py`. New behaviour = new step or new workflow.
 
 ## Layout
