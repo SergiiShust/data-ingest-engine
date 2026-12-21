@@ -6,6 +6,8 @@ This document explains what the app does, step by step, in simple words.
 - **Phase 2:** an AI coding agent (OpenCode, with Claude) writes a **contract** for the table.
   You approve it. Then the agent writes **dbt code** for a typed table. Code checks every result.
 
+Both phases are done. Phase 3 (dbt builds the tables, Airflow, git) is next.
+
 ---
 
 ## 1. The big idea
@@ -45,6 +47,9 @@ And two folders:
   but it cannot change them (the folder is mounted read-only).
 - `output/`: the **generated files**, one folder per table (for example `output/customers/`).
   Both the engine and OpenCode see it as `/output`. It is not part of this git repo.
+  A new run on the same table **overwrites** its folder. Each run still keeps its own copy of
+  the contract and code text in the database (`artifacts`), so the web page shows the right
+  version for every run. You can delete `output/` any time.
 
 How they talk to each other:
 
@@ -492,8 +497,10 @@ docker compose exec postgres psql -U engine -d warehouse
 
 ## 12. What comes next
 
-- **Phase 3:** dbt builds typed `silver` tables from `raw`. Airflow runs dbt.
-  The generated code is saved to a local git repository.
+- **Phase 3 (next):** dbt builds typed `silver` tables from `raw` (`dbt build`, with the tests).
+  Airflow runs dbt. The generated code is saved to a local git repository.
+- **Later, maybe:** column renames in the contract; one output folder per run;
+  rules in the contract. See `docs/PLAN.md`.
 
 ---
 

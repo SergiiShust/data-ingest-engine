@@ -49,5 +49,12 @@ Rules:
 ## Phases
 
 - Phase 1 (done): pick_file, profile_source, load_raw. No model.
-- Phase 2 (now): write_contract (AI), approve_contract (you), generate_code (AI + `dbt parse`).
-- Phase 3: dbt builds silver, Airflow triggers it, output goes to a local git repo.
+- Phase 2 (done): write_contract (AI), approve_contract (you, like a chat), generate_code (AI + `dbt parse`).
+- Phase 3 (next): dbt builds silver, Airflow triggers it, output goes to a local git repo.
+
+## Where to see the results
+
+- In the web page: click a finished step to see what it made (profile, data, contract,
+  generated files, and the check result).
+- On disk: `output/<table>/` (for example `output/customers/`): the contract and a small
+  dbt project. A new run on the same table overwrites this folder. You can delete it any time.

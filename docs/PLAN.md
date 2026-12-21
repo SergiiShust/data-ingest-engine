@@ -54,33 +54,41 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 
 ## Phases
 
+**Next: phase 3.**
+
 ### Phase 1: CSV to Postgres raw, no model — DONE (commit f14dc8f)
 
 Workflow `create_model`: `pick_file` → `profile_source` → `load_raw`.
 Web UI, run state table, history log, 3-try limit, Retry/Cancel.
 See [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
-### Phase 2: the AI model writes the data model and the code — BUILT, first real run OK
+### Phase 2: the AI model writes the data model and the code — DONE (branch `phase-2`)
 
 Tested with a fake agent (the checks, comments, going back a step, `dbt parse`) and with real
-Claude (run #15, `customers.csv`: contract passed on the first try, `dbt parse` passed).
+Claude (`customers.csv`: contract, a comment round, approve, `dbt parse` passed).
 
 New Docker service: `opencode` (OpenCode server). Config in one file: `opencode/opencode.json`.
 
 New steps in `create_model`, after `load_raw`:
 
 - **`write_contract`** (model): OpenCode gets the profile from `profile_source` and writes a
-  contract file (YAML): table name, columns, types, primary key, nullable, simple rules.
-  Check (code): valid YAML; every CSV column is in the contract; types are known; a primary key is set.
+  contract file (YAML): table name, columns, types, primary key, nullable.
+  Check (code): valid YAML; the columns are exactly the CSV columns; types are known;
+  a primary key is set; and the contract fits the real data in `raw.<table>`
+  (values can be cast, `nullable: false` columns have no empty values, the key is unique).
 - **`approve_contract`** (human): works like a chat. The web UI shows the contract, a comment
   box with **Send**, and **Approve** / **Cancel run**. A comment sends the run back to
   `write_contract`, which gets all comments so far. (Decided 2026-12-21: no "Reject" button;
   the user found it unclear. A comment = a new round; Cancel = the real "no".)
 - **`generate_code`** (model): OpenCode writes the dbt model for the silver table
   (raw text → typed columns) and dbt tests (`not_null`, `unique` on the key).
-  Check (code): files exist; `dbt parse` passes.
+  Check (code): files exist; every contract column is in the SQL; `unique` + `not_null` tests
+  on the key; `dbt parse` passes.
 
 Generated files go to `output/<table>/` (git-ignored). That folder is a small dbt project.
+
+The web page shows each step's result (click a finished step): profile table, raw data,
+contract, comments, the agent's replies, the generated files, and the check result.
 
 #### Phase 2: how the open questions were answered
 
@@ -92,21 +100,24 @@ Generated files go to `output/<table>/` (git-ignored). That folder is a small db
 - **Human answers:** `answer()` knows `retry`, `cancel`, `approve`, `comment` (needs text).
 - **docker-compose:** `env_file: .env` only on `opencode` (the engine never needs the key).
   `output/` is mounted in both `engine` and `opencode` at `/output`.
-- **`.env`:** exists, but `ANTHROPIC_API_KEY` is empty. The user fills it in. Never ask for the key in chat.
+- **`.env`:** holds the credential. Never ask for the key in chat, never print it.
 - **Temporary credential** (2026-12-21, user's choice): until the user sets up a proper key, use the
   `ant auth login` access token. `scripts/use-ant-token.sh` writes it to `.env` as
   `ANTHROPIC_AUTH_TOKEN`; `opencode.json` passes it as `authToken` (sent as `Authorization: Bearer`).
   Tested: with only the token set, OpenCode sends the Bearer header; with only the key set, it
   sends `x-api-key`. The token expires: run the script again, then Retry.
 
-#### Phase 2: next
+#### Phase 2: known limits and open questions (for later)
 
-- **To discuss:** column renames in the contract (for example an optional `source:` field per
-  column, new names in snake_case). Today a comment like "rename is_active" cannot work: the
-  check needs the contract names to match the raw columns.
-
-- Run `customers.csv` and `orders.csv` with the real model. Tune the prompts in `steps.py` if needed.
-- Idea: give the agent the last check message when a try fails, so the next try can fix it.
+- **Column renames:** not possible yet. A comment like "rename is_active" cannot work, because the
+  check needs the contract names to match the raw columns. Idea: an optional `source:` field per
+  column; new names in snake_case. To discuss with the user.
+- **Output folder per table, not per run:** a new run on the same table overwrites
+  `output/<table>/` (and `raw.<table>`). Each run still keeps its own copy of the contract and
+  code text in `engine.runs.artifacts`. The user is OK with this for now (2026-12-21).
+  A per-run folder (`output/runs/<id>/<table>/`) was discussed and put aside.
+- **Contract rules** (for example "amount >= 0"): in the first plan, not built.
+- **Idea:** give the agent the last check message when a try fails, so the next try can fix it.
 
 ### Phase 3: run the pipeline and publish
 
