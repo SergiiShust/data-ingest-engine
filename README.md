@@ -6,6 +6,12 @@ a data contract and dbt code for it, one checked step at a time.
 Then dbt builds a typed table, the code is committed to a local git repo,
 and Airflow rebuilds the table every day.
 
+## Demo video
+
+[docs/demo/demo.mp4](docs/demo/demo.mp4) (2 minutes, no sound): one run of `customers.csv` from start to end.
+The 3 plain-code steps, the AI writes the contract and you approve it, the AI writes the dbt code,
+`dbt build` makes the typed table, the code is committed to git, and Airflow builds it from `main`.
+
 ## Run it
 
 You need Docker (Docker Desktop on a Mac). Get the code:
