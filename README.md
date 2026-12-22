@@ -3,10 +3,17 @@
 A small state machine in Python that takes a CSV file from a landing folder,
 loads it into Postgres, and lets an AI coding agent (OpenCode + Claude) write
 a data contract and dbt code for it, one checked step at a time.
+Then dbt builds a typed table, the code is committed to a local git repo,
+and Airflow rebuilds the table every day.
 
 ## Run it
 
-First create `.env` in this folder with your Anthropic API key (never commit it):
+You need Docker (Docker Desktop on a Mac). Get the code:
+
+    git clone https://github.com/SergiiShust/data-ingest-engine.git
+    cd data-ingest-engine
+
+Create `.env` in this folder with your Anthropic API key (never commit it):
 
     ANTHROPIC_API_KEY=sk-ant-...
 
@@ -20,6 +27,7 @@ Then:
 
 - Web UI: http://localhost:5173
 - Engine API (try the endpoints): http://localhost:8000/docs
+- Airflow: http://localhost:8080 (no login, local only)
 - Postgres: localhost:5433, user `engine`, password `engine`, database `warehouse`
 
 ## How it works
@@ -50,7 +58,12 @@ Rules:
 
 - Phase 1 (done): pick_file, profile_source, load_raw. No model.
 - Phase 2 (done): write_contract (AI), approve_contract (you, like a chat), generate_code (AI + `dbt parse`).
-- Phase 3 (next): dbt builds silver, Airflow triggers it, output goes to a local git repo.
+- Phase 3 (done): run_pipeline (`dbt build` makes `silver.<table>`), publish (git commit on a branch
+  per run in `generated-repo/`), and an Airflow DAG that builds what you merged into `main` every day.
+
+A picture of phase 3: [docs/HOW-IT-WORKS.md §5 and §5b](docs/HOW-IT-WORKS.md).
+The first build takes a few minutes (Airflow and dbt are big). On a new computer `output/`,
+`generated-repo/` and the database start empty: the Airflow DAG fails until the first run reaches `publish`.
 
 ## Where to see the results
 
@@ -58,3 +71,5 @@ Rules:
   generated files, and the check result).
 - On disk: `output/<table>/` (for example `output/customers/`): the contract and a small
   dbt project. A new run on the same table overwrites this folder. You can delete it any time.
+- In `generated-repo/`: a separate git repo with one branch per run. Merge a branch into its `main`
+  (`git -C generated-repo merge run-<id>-<table>`), and Airflow builds it from then on.
