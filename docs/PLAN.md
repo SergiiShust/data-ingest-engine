@@ -57,7 +57,7 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 
 ## Phases
 
-**Next: phase 3.**
+**Now: phase 3** (branch `phase-3`). `run_pipeline` and `publish` are built; Airflow is next.
 
 ### Phase 1: CSV to Postgres raw, no model — DONE (commit f14dc8f)
 
@@ -124,9 +124,32 @@ contract, comments, the agent's replies, the generated files, and the check resu
 
 ### Phase 3: run the pipeline and publish
 
-- **`run_pipeline`**: dbt builds `silver.<table>` from `raw.<table>`. Check: `dbt build` passes (tests too).
-- **`publish`**: commit the generated code to a separate local git repo (a pretend PR).
-- Add Airflow (Docker) with a DAG that runs dbt.
+- **`run_pipeline`** — DONE: dbt builds `silver.<table>` from `raw.<table>`.
+  Check: `dbt build` passes (tests too), every model and test is `success`/`pass` in
+  `run_results.json`, the silver table has as many rows as raw, and its column types match the contract.
+- **`publish`** — DONE: commits `output/<table>/` (without `target/`, `logs/`) to a separate local
+  git repo, `generated-repo/` (mounted as `/repo`, engine only). One branch per run,
+  `run-<id>-<table>`, made from `main`: a pretend PR. Check: the branch points at the commit, the
+  commit has the files, and its `contract.yml` is the approved one.
+- **Airflow** — next: Airflow (Docker) with a DAG that runs dbt.
+
+Tested (2026-12-22) on a copy of the real Claude run for `customers.csv`: both steps passed.
+Also tested a failing dbt test (a duplicate key in `raw.customers`): 3 failed tries, the question,
+fix, Retry, done.
+
+#### Phase 3: decisions made while building (can change)
+
+- **git is in the engine image** (Debian package). The engine runs git as root on a folder your
+  user owns, so every git command passes `-c safe.directory=/repo`.
+- **No human step before `publish`.** You already approved the contract, and `dbt build` checks the
+  code. The branch is the "PR": nothing is merged into `main` by the engine.
+- **The repo's `main` stays almost empty** (only `.gitignore`). Merge a branch yourself if you want.
+
+#### Phase 3: open questions
+
+- **Airflow:** what does the DAG do? Ideas: one DAG per table that runs `dbt build` from the
+  generated repo, or one DAG that builds all tables. Does Airflow read the code from
+  `generated-repo/` (only merged code on `main`) or from `output/`?
 
 ### Phase 4 (optional)
 

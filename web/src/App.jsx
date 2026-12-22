@@ -49,7 +49,7 @@ export default function App() {
     <div className="page">
       <header>
         <h1>Data Ingest Engine</h1>
-        <span className="muted">Phase 2: CSV → raw → contract (AI + you) → dbt code (AI)</span>
+        <span className="muted">Phase 3: CSV → raw → contract (AI + you) → dbt code (AI) → silver table → git</span>
       </header>
 
       {error && (
@@ -120,7 +120,8 @@ function StatusBadge({ status }) {
 // Details of one run: steps, buttons, question, history, data preview.
 function RunDetails({ runId, steps, onChange, onError }) {
   const [data, setData] = useState(null); // { run, events }
-  const [preview, setPreview] = useState([]);
+  const [preview, setPreview] = useState([]); // first rows of the raw table
+  const [silverPreview, setSilverPreview] = useState([]); // first rows of the silver table
   const [busy, setBusy] = useState(false); // true while the engine works (AI steps take minutes)
   const [comment, setComment] = useState(""); // the human's comment on a human step
   const [openStep, setOpenStep] = useState(null); // the step whose result is shown
@@ -129,6 +130,7 @@ function RunDetails({ runId, steps, onChange, onError }) {
     const d = await api.run(runId);
     setData(d);
     setPreview(await api.preview(runId));
+    setSilverPreview(await api.preview(runId, "silver"));
     return d;
   }
 
@@ -201,7 +203,13 @@ function RunDetails({ runId, steps, onChange, onError }) {
               )}
               {isOpen && (
                 <div className="step-result">
-                  <StepResult name={name} run={run} events={events} preview={preview} />
+                  <StepResult
+                    name={name}
+                    run={run}
+                    events={events}
+                    preview={preview}
+                    silverPreview={silverPreview}
+                  />
                 </div>
               )}
             </li>
@@ -334,7 +342,7 @@ function RunDetails({ runId, steps, onChange, onError }) {
 
 // What one finished step made, in a form people can read.
 // Every step's result is in run.artifacts[step name].
-function StepResult({ name, run, events, preview }) {
+function StepResult({ name, run, events, preview, silverPreview }) {
   const result = run.artifacts[name];
   const table = run.artifacts.profile_source?.table_name;
   // The check's message from the last try of this step, for example "dbt parse OK".
@@ -390,6 +398,36 @@ function StepResult({ name, run, events, preview }) {
           The engine also wrote dbt_project.yml, profiles.yml and models/sources.yml in the
           same folder.
         </p>
+      </>
+    );
+  } else if (name === "run_pipeline") {
+    body = (
+      <>
+        <p>
+          dbt built <code>{result.silver_table}</code> (exit code {result.exit_code}). Models and
+          tests:
+        </p>
+        <ul>
+          {result.nodes.map((n) => (
+            <li key={n.name}>
+              {["success", "pass"].includes(n.status) ? "✓" : "✗"} {n.name}{" "}
+              <span className="muted">({n.status})</span>
+            </li>
+          ))}
+        </ul>
+        <p>The first 20 rows, now with real types:</p>
+        <DataTable rows={silverPreview} />
+        <FileView name="dbt build (last lines)" text={result.log_tail} />
+      </>
+    );
+  } else if (name === "publish") {
+    body = (
+      <>
+        <p>
+          Commit <code>{result.commit.slice(0, 8)}</code> on branch <code>{result.branch}</code>{" "}
+          in the repo <code>{result.repo}</code> (on your computer: <code>generated-repo/</code>).
+        </p>
+        <FileView name="Files in the commit" text={result.files.join("\n") || "(no changes)"} />
       </>
     );
   } else {

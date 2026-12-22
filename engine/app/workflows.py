@@ -12,11 +12,15 @@ from .steps import (
     check_contract,
     check_file_picked,
     check_profile,
+    check_pipeline,
+    check_published,
     check_raw_loaded,
     generate_code,
     load_raw,
     pick_file,
     profile_source,
+    publish,
+    run_pipeline,
     write_contract,
 )
 
@@ -36,7 +40,9 @@ WORKFLOWS: dict[str, list[Step]] = {
             back_to="write_contract",  # a comment = write the contract again, with your comments
         ),
         Step("generate_code", run=generate_code, check=check_code, who="model"),
-        # Phase 3 adds: run_pipeline (dbt), publish (git)
+        # Phase 3: dbt builds the silver table and tests it, then git saves the code.
+        Step("run_pipeline", run=run_pipeline, check=check_pipeline),
+        Step("publish", run=publish, check=check_published),
     ],
     # Ideas for later:
     # "update_model":     change an existing model when the CSV gets new columns

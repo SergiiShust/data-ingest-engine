@@ -92,13 +92,18 @@ def answer(run_id: int, body: Answer):
 
 
 @app.get("/api/runs/{run_id}/preview")
-def preview(run_id: int):
-    """First 20 rows of the raw table this run created."""
+def preview(run_id: int, layer: str = "raw"):
+    """First 20 rows of the raw table (layer=raw) or the silver table (layer=silver) of this run."""
     run = state.load_state(run_id)
-    loaded = run.artifacts.get("load_raw")
-    if not loaded:
+    # The step that made the table, and the name of the field with the table name.
+    made_by = {"raw": ("load_raw", "raw_table"), "silver": ("run_pipeline", "silver_table")}
+    if layer not in made_by:
+        raise HTTPException(400, "layer must be raw or silver")
+    step, field = made_by[layer]
+    result = run.artifacts.get(step)
+    if not result:
         return []
-    schema, table = loaded["raw_table"].split(".")
+    schema, table = result[field].split(".")
     with connect() as conn:
         return conn.execute(
             sql.SQL("SELECT * FROM {} LIMIT 20").format(sql.Identifier(schema, table))

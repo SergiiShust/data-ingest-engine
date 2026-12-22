@@ -1,6 +1,6 @@
 # Architecture: C4 diagrams
 
-These files show how the Data Ingest Engine works **today** (phase 2 done).
+These files show how the Data Ingest Engine works **today** (phase 3: `dbt build` and git are built; Airflow is not yet).
 They use the [C4 model](https://c4model.com): each level zooms into one box of the level above.
 
 | # | File | C4 level | Scope |
@@ -15,8 +15,8 @@ GitHub and most editors (VS Code with a Mermaid extension) draw them.
 Every diagram also has a table of its elements and a table of its arrows, so you can read it even
 where Mermaid is not drawn.
 
-Not shown, because it is not built yet (phase 3): `dbt build` into a `silver` schema,
-publishing the code to a git repository, and Airflow. See [PLAN.md](../PLAN.md).
+Not shown, because it is not built yet: Airflow (the last part of phase 3).
+See [PLAN.md](../PLAN.md).
 
 ---
 

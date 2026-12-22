@@ -11,7 +11,7 @@ title: "System context: Data Ingest Engine (C4 level 1)"
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart LR
   P(["<b>Data engineer</b><br/><i>[Person]</i><br/>Puts CSV files in landing/,<br/>starts runs, approves or<br/>comments on contracts."])
-  S("<b>Data Ingest Engine</b><br/><i>[Software system]</i><br/>State machine that turns a CSV file<br/>into a raw Postgres table, an approved<br/>data contract and dbt code. Code checks<br/>each step; after 3 failed tries it asks you.")
+  S("<b>Data Ingest Engine</b><br/><i>[Software system]</i><br/>State machine that turns a CSV file<br/>into a raw Postgres table, an approved<br/>data contract, dbt code and a typed<br/>silver table. Code checks<br/>each step; after 3 failed tries it asks you.")
   A("<b>Anthropic API</b><br/><i>[Software system, external]</i><br/>Hosts the Claude model<br/>(claude-sonnet-5-5) that writes<br/>the contract and the dbt code.")
 
   P -- "Uses the web UI;<br/>drops CSV files<br/><i>[HTTP :5173, file copy]</i>" --> S
@@ -47,7 +47,7 @@ Full notation and acronyms: [README.md](README.md#notation-the-same-in-all-diagr
 | Name | Type | Technology | Description | Reference |
 |------|------|------------|-------------|-----------|
 | Data engineer | Person | – | Puts CSV files in `landing/`, starts runs, approves or comments on contracts | [HOW-IT-WORKS.md §7](../HOW-IT-WORKS.md#7-the-web-page) |
-| Data Ingest Engine | Software system | Docker Compose: Postgres, Python, Node, OpenCode | State machine: CSV → raw table → contract → dbt code. Code checks every step; 3 failed tries, then it asks a human | [docker-compose.yml](../../docker-compose.yml) |
+| Data Ingest Engine | Software system | Docker Compose: Postgres, Python, Node, OpenCode | State machine: CSV → raw table → contract → dbt code → silver table → git. Code checks every step; 3 failed tries, then it asks a human | [docker-compose.yml](../../docker-compose.yml) |
 | Anthropic API | Software system, external | HTTPS API, model `claude-sonnet-5-5` | Hosts Claude, which writes the contract and the dbt code | [opencode.json](../../opencode/opencode.json), [Claude API](https://platform.claude.com/docs/en/api/overview) |
 
 ## Arrows

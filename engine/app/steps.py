@@ -14,6 +14,8 @@ Phase 2 steps (write_contract, generate_code) ask the AI agent (OpenCode)
 to write files. Their checks are still plain code.
 A human step (approve_contract) has no run or check: the human's answer is the check.
 The human can approve, or send a comment; a comment sends the run back one step.
+Phase 3 steps (run_pipeline, publish) are plain code again: dbt builds the table,
+then git saves the code.
 """
 
 import csv
@@ -21,6 +23,7 @@ import json
 import os
 import subprocess
 import re
+import shutil
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -571,3 +574,193 @@ def check_code(result, state) -> CheckResult:
         return CheckResult(False, f"dbt parse failed: {last_lines}")
 
     return CheckResult(True, f"dbt parse OK: models/{table}.sql + tests on {key}")
+
+
+# ===========================================================================
+# Phase 3: run the generated code, then save it in a git repository.
+# Both steps are plain code. No AI model here.
+# ===========================================================================
+
+# Postgres names for the contract types, as information_schema shows them.
+# We use it to check that the silver table really has the contract's types.
+POSTGRES_TYPE_NAMES = {
+    "text": "text",
+    "integer": "integer",
+    "bigint": "bigint",
+    "numeric": "numeric",
+    "boolean": "boolean",
+    "date": "date",
+    "timestamp": "timestamp without time zone",
+}
+
+
+# ---------------------------------------------------------------------------
+# Step 7: run_pipeline
+# dbt builds silver.<table> from raw.<table> and runs the tests.
+# ---------------------------------------------------------------------------
+
+def run_pipeline(state) -> dict:
+    folder = Path(state.artifacts["generate_code"]["folder"])
+    table = state.artifacts["profile_source"]["table_name"]
+
+    # dbt writes what happened to target/run_results.json.
+    # Delete the old one first, so we never read the result of an older build.
+    results_path = folder / "target" / "run_results.json"
+    results_path.unlink(missing_ok=True)
+
+    # "dbt build" = build the model (a table in schema silver), then run its tests.
+    build = subprocess.run(
+        ["dbt", "build", "--no-use-colors", "--project-dir", str(folder), "--profiles-dir", str(folder)],
+        capture_output=True, text=True, timeout=600,
+    )
+
+    # One line per model and test: its name and its status (success, pass, fail, error, ...).
+    nodes = []
+    if results_path.exists():
+        for node in json.loads(results_path.read_text())["results"]:
+            nodes.append({"name": node["unique_id"], "status": node["status"]})
+
+    return {
+        "silver_table": f"silver.{table}",
+        "exit_code": build.returncode,                         # 0 = dbt says all good
+        "nodes": nodes,
+        "log_tail": "\n".join(build.stdout.strip().splitlines()[-15:]),  # for people to read
+    }
+
+
+def check_pipeline(result, state) -> CheckResult:
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+
+    # 1. dbt itself says the build and all tests passed.
+    bad = [n["name"] for n in result["nodes"] if n["status"] not in ("success", "pass")]
+    if result["exit_code"] != 0 or bad or not result["nodes"]:
+        last_lines = " | ".join(result["log_tail"].splitlines()[-5:])
+        return CheckResult(False, f"dbt build failed. Not OK: {bad}. Log: {last_lines}")
+
+    # 2. We do not only trust dbt. We look at the real silver table:
+    #    it has the same number of rows as the raw table ...
+    schema, table = result["silver_table"].split(".")
+    raw = state.artifacts["load_raw"]["raw_table"].split(".")
+    with connect() as conn:
+        silver_rows = conn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(schema, table))
+        ).fetchone()["n"]
+        raw_rows = conn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(*raw))
+        ).fetchone()["n"]
+        # ... and every column has the type from the contract.
+        db_types = {
+            row["column_name"]: row["data_type"]
+            for row in conn.execute(
+                "SELECT column_name, data_type FROM information_schema.columns"
+                " WHERE table_schema = %s AND table_name = %s",
+                (schema, table),
+            ).fetchall()
+        }
+    if silver_rows != raw_rows:
+        return CheckResult(False, f"{result['silver_table']} has {silver_rows} rows, raw has {raw_rows}")
+    for column in contract["columns"]:
+        want = POSTGRES_TYPE_NAMES[column["type"]]
+        got = db_types.get(column["name"])
+        if got != want:
+            return CheckResult(False, f"Column {column['name']} is {got!r} in silver, contract says {want!r}")
+
+    tests = sum(1 for n in result["nodes"] if n["name"].startswith("test."))
+    return CheckResult(
+        True, f"dbt build OK: {result['silver_table']} has {silver_rows} rows, {tests} tests passed"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Step 8: publish
+# Save the generated code in a separate local git repository.
+# Each run gets its own branch: a "pretend pull request".
+# ---------------------------------------------------------------------------
+
+# The git repository for generated code. On your computer it is ./generated-repo.
+REPO_DIR = Path(os.environ.get("REPO_DIR", "/repo"))
+# Files that dbt makes when it runs. They are not code, so we do not commit them.
+REPO_GITIGNORE = "target/\nlogs/\n"
+
+
+def git(*args: str) -> str:
+    """Run one git command in the repo and return its output. Raises on an error."""
+    command = [
+        "git", "-C", str(REPO_DIR),
+        # The folder belongs to your user on the computer, but the engine runs as root.
+        # Without this, git refuses to work in it ("dubious ownership").
+        "-c", f"safe.directory={REPO_DIR}",
+        # Who the commits are from.
+        "-c", "user.name=Data Ingest Engine",
+        "-c", "user.email=engine@localhost",
+        *args,
+    ]
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def make_repo_if_missing() -> None:
+    """The first time: make the repo with one commit on main (a .gitignore)."""
+    REPO_DIR.mkdir(parents=True, exist_ok=True)
+    if (REPO_DIR / ".git").exists():
+        return
+    git("init", "--initial-branch=main")
+    (REPO_DIR / ".gitignore").write_text(REPO_GITIGNORE)
+    git("add", ".gitignore")
+    git("commit", "-m", "Start the repository for generated code")
+
+
+def publish(state) -> dict:
+    table = state.artifacts["profile_source"]["table_name"]
+    source = Path(state.artifacts["generate_code"]["folder"])
+    branch = f"run-{state.id}-{table}"
+
+    make_repo_if_missing()
+    # Start the branch from main. -B: if the branch is there from an earlier try, start it again.
+    git("checkout", "main")
+    git("checkout", "-B", branch)
+
+    # Put a fresh copy of the table's folder in the repo: <repo>/<table>/.
+    # Delete the old copy first, so files the agent no longer writes do not stay.
+    target = REPO_DIR / table
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns("target", "logs"))
+
+    git("add", "--all", table)
+    git("commit", "--allow-empty", "-m", f"{table}: contract and dbt code (run {state.id})")
+    commit = git("rev-parse", "HEAD")
+    files = git("show", "--name-only", "--format=", commit).splitlines()
+
+    # Go back to main, so the next run starts from a clean place.
+    git("checkout", "main")
+    return {"repo": str(REPO_DIR), "branch": branch, "commit": commit, "files": files}
+
+
+def check_published(result, state) -> CheckResult:
+    table = state.artifacts["profile_source"]["table_name"]
+    branch, commit = result["branch"], result["commit"]
+
+    # 1. The branch is there and points at our commit.
+    try:
+        tip = git("rev-parse", f"refs/heads/{branch}")
+    except RuntimeError:
+        return CheckResult(False, f"Branch {branch} is not in the repo")
+    if tip != commit:
+        return CheckResult(False, f"Branch {branch} points at {tip[:8]}, not at our commit {commit[:8]}")
+
+    # 2. The commit has the files we need, and the contract in it is the approved one.
+    #    "git show <commit>:<path>" reads a file as it is IN the commit, not on disk.
+    for path in [f"{table}/contract.yml", f"{table}/models/{table}.sql", f"{table}/models/schema.yml"]:
+        try:
+            git("cat-file", "-e", f"{commit}:{path}")
+        except RuntimeError:
+            return CheckResult(False, f"{path} is not in commit {commit[:8]}")
+    committed = git("show", f"{commit}:{table}/contract.yml")
+    approved = state.artifacts["write_contract"]["contract_yaml"]
+    if committed.strip() != approved.strip():
+        return CheckResult(False, "The committed contract.yml is not the approved one")
+
+    return CheckResult(True, f"Committed {commit[:8]} on branch {branch}")

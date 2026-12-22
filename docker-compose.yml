@@ -28,12 +28,14 @@ services:
       DATABASE_URL: postgresql://engine:engine@postgres:5432/warehouse
       LANDING_DIR: /landing
       OUTPUT_DIR: /output                  # generated code goes here
+      REPO_DIR: /repo                      # git repo where the publish step commits the code
       OPENCODE_URL: http://opencode:4096   # the AI agent server
       DBT_PASSWORD: engine                 # read by the generated profiles.yml
       DO_NOT_TRACK: "1"                    # dbt: do not send usage data
     volumes:
       - ./landing:/landing:ro      # CSV files to ingest (read only)
       - ./output:/output           # generated code (contract, dbt models)
+      - ./generated-repo:/repo     # a separate git repo for the generated code (phase 3)
       - ./engine/app:/code/app     # live code reload while you edit
     ports:
       - "8000:8000"

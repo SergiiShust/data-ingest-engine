@@ -5,8 +5,10 @@ This document explains what the app does, step by step, in simple words.
 - **Phase 1:** a CSV file goes into Postgres. Plain code, no AI model.
 - **Phase 2:** an AI coding agent (OpenCode, with Claude) writes a **contract** for the table.
   You approve it. Then the agent writes **dbt code** for a typed table. Code checks every result.
+- **Phase 3:** dbt **builds** the typed table (`silver.<table>`) and runs the tests.
+  Then the engine **commits** the code to a separate local git repository. Plain code, no AI model.
 
-Both phases are done. Phase 3 (dbt builds the tables, Airflow, git) is next.
+Phases 1 and 2 are done. Phase 3 is half done: `dbt build` and git work; Airflow is not built yet.
 
 Architecture diagrams (C4 model: context, containers, engine components) and why we use OpenCode:
 [docs/architecture/](architecture/README.md).
@@ -44,7 +46,7 @@ Everything runs in Docker. `docker-compose.yml` starts 4 services:
 | `web`      | React web page                            | http://localhost:5173          |
 | `opencode` | The AI coding agent, as an HTTP server    | only inside Docker: `http://opencode:4096` |
 
-And two folders:
+And three folders:
 
 - `landing/`: the **landing zone**. Put CSV files here. The engine can read them,
   but it cannot change them (the folder is mounted read-only).
@@ -53,6 +55,9 @@ And two folders:
   A new run on the same table **overwrites** its folder. Each run still keeps its own copy of
   the contract and code text in the database (`artifacts`), so the web page shows the right
   version for every run. You can delete `output/` any time.
+- `generated-repo/`: a **separate git repository** for the generated code (phase 3).
+  Only the engine sees it (as `/repo`). Each run gets its own branch. It is not part of this
+  git repo; it has its own history. The engine makes it the first time it needs it.
 
 How they talk to each other:
 
@@ -87,7 +92,7 @@ Two ways to give OpenCode access (set only one in `.env`):
 
 ## 3. The database
 
-One Postgres database called `warehouse`, with two schemas:
+One Postgres database called `warehouse`, with three schemas:
 
 ### Schema `engine`: the engine's memory
 
@@ -117,7 +122,10 @@ One table per CSV file, for example `raw.customers`.
 - Two extra columns: `_source_file` (which file the row came from) and
   `_loaded_at` (when it was loaded).
 
-Typed, clean tables (numbers as numbers, dates as dates) come later in a `silver` schema.
+### Schema `silver`: the typed data
+
+One table per CSV file, for example `silver.customers`, built by dbt (step 7).
+Numbers are numbers, dates are dates, as the contract says. dbt makes this schema itself.
 
 ---
 
@@ -208,6 +216,8 @@ All steps are in `engine/app/steps.py`. The order is in `engine/app/workflows.py
 | 4 | `write_contract`   | model  | 2     |
 | 5 | `approve_contract` | human  | 2     |
 | 6 | `generate_code`    | model  | 2     |
+| 7 | `run_pipeline`     | code   | 3     |
+| 8 | `publish`          | code   | 3     |
 
 ### Step 1: `pick_file`
 
@@ -304,7 +314,46 @@ The folder `output/<table>/` becomes a small **dbt project**.
   - **`dbt parse` passes.** dbt reads the whole project. If something is wrong
     (bad YAML, a wrong `ref`, bad Jinja), it fails, and the check shows dbt's error.
 
-`dbt parse` only reads the code. It does not build the table yet. That is phase 3 (`dbt build`).
+`dbt parse` only reads the code. It does not build the table. Step 7 does that.
+
+### Step 7: `run_pipeline`
+
+- **Does:** runs `dbt build` in `output/<table>/`. dbt makes the table `silver.<table>` from
+  `raw.<table>` (with the casts from the agent's SQL), then runs the tests from `schema.yml`.
+  The step reads `target/run_results.json` (dbt writes it) to get the status of every model and test.
+- **Checks:**
+  - dbt finished with no error, and every model and test is `success` or `pass`
+  - **the real table is right.** We do not only trust dbt. The check asks Postgres:
+    does `silver.<table>` have as many rows as `raw.<table>`? Does every column have the type
+    from the contract (from `information_schema.columns`)?
+
+If a test fails (for example, the primary key is not unique), the step fails 3 times and asks you.
+Fix the data and press **Retry**.
+
+### Step 8: `publish`
+
+The generated code goes to its own git repository, `generated-repo/`. This is a pretend
+**pull request**: one branch per run, and nobody merges it for you.
+
+- **Does:**
+  1. The first time: `git init`, with one commit on `main` (a `.gitignore` for `target/` and `logs/`).
+  2. Makes the branch `run-<id>-<table>` from `main` (for example `run-18-customers`).
+  3. Copies `output/<table>/` to `generated-repo/<table>/` (without `target/` and `logs/`),
+     and commits it.
+  4. Goes back to `main`.
+- **Checks:**
+  - the branch is there and points at the new commit
+  - the commit has `contract.yml`, `models/<table>.sql` and `models/schema.yml`
+  - the `contract.yml` **in the commit** is the one you approved
+
+To see the result on your computer:
+
+```bash
+git -C generated-repo log --all --oneline --graph
+git -C generated-repo show run-18-customers --stat
+```
+
+To "merge the PR" yourself: `git -C generated-repo merge run-18-customers`.
 
 After a run, the folder looks like this:
 
@@ -335,7 +384,12 @@ After a successful run, `artifacts` looks like this (shortened):
                       "contract_yaml": "table: customers\n...", "agent_reply": "..." },
   "approve_contract": { "approved": true, "comment": null },
   "generate_code":  { "folder": "/output/customers", "model_sql": "select ...",
-                      "schema_yml": "version: 2\n...", "agent_reply": "..." }
+                      "schema_yml": "version: 2\n...", "agent_reply": "..." },
+  "run_pipeline":   { "silver_table": "silver.customers", "exit_code": 0,
+                      "nodes": [{ "name": "model.customers.customers", "status": "success" }, ...],
+                      "log_tail": "..." },
+  "publish":        { "repo": "/repo", "branch": "run-18-customers", "commit": "c72588b7...",
+                      "files": ["customers/contract.yml", ...] }
 }
 ```
 
@@ -383,8 +437,10 @@ http://localhost:5173
     - `write_contract`: the agent's reply and `contract.yml`
     - `approve_contract`: your comments, and if you approved
     - `generate_code`: the agent's reply and each file with its path
+    - `run_pipeline`: every dbt model and test with its status, and the first 20 rows of the silver table
+    - `publish`: the branch, the commit and its files
     Each panel also shows the step's **check** result (for example "dbt parse OK").
-    A finished run opens the last step by itself (for `create_model`: the generated code).
+    A finished run opens the last step by itself (for `create_model`: `publish`).
   - at `approve_contract`, you can also open the profile table, to compare the contract with the data
   - **History:** every try, with passed / failed / comment and the message
   - **Saved state:** the `artifacts` JSON, exactly as stored in the database (click to open)
@@ -405,7 +461,7 @@ The web page uses these endpoints. You can try them all at http://localhost:8000
 | POST   | `/api/runs/{id}/advance`    | Do one step try                                |
 | POST   | `/api/runs/{id}/run`        | Keep going until done or a human is needed     |
 | POST   | `/api/runs/{id}/answer`     | Human answer: `{"action": "retry" \| "cancel" \| "approve" \| "comment", "comment": "..."}` |
-| GET    | `/api/runs/{id}/preview`    | First 20 rows of the raw table                 |
+| GET    | `/api/runs/{id}/preview?layer=raw` | First 20 rows of the raw table (`layer=silver`: the silver table) |
 
 ---
 
@@ -414,7 +470,7 @@ The web page uses these endpoints. You can try them all at http://localhost:8000
 ```
 engine/app/
   workflows.py   which steps, in which order (read this first)
-  steps.py       each step's run() and check()
+  steps.py       each step's run() and check(); dbt and git are called from here
   engine.py      advance(): read → run → check → write; the 3-try limit; human answers
   state.py       load and save one row of engine.runs; the history log
   db.py          database connection; creates the tables on start
@@ -496,14 +552,17 @@ docker compose logs -f opencode  # see the agent's logs
 docker compose exec postgres psql -U engine -d warehouse
 #   SELECT id, file_name, step_index, attempts, status FROM engine.runs;
 #   SELECT * FROM raw.customers;
+#   SELECT * FROM silver.customers;
+
+# the separate git repo with the generated code
+git -C generated-repo log --all --oneline --graph
 ```
 
 ---
 
 ## 12. What comes next
 
-- **Phase 3 (next):** dbt builds typed `silver` tables from `raw` (`dbt build`, with the tests).
-  Airflow runs dbt. The generated code is saved to a local git repository.
+- **Phase 3 (the rest):** Airflow runs dbt on a schedule.
 - **Later, maybe:** column renames in the contract; one output folder per run;
   rules in the contract. See `docs/PLAN.md`.
 
@@ -519,7 +578,8 @@ docker compose exec postgres psql -U engine -d warehouse
 - **State:** where a run is right now. Stored in `engine.runs`.
 - **Artifacts:** the saved results of finished steps.
 - **Raw layer:** data exactly as it came, all text.
-- **Silver layer:** cleaned, typed data (built by dbt in phase 3).
+- **Silver layer:** cleaned, typed data (built by dbt in step 7).
+- **Generated repo:** the separate git repository with the generated code (`generated-repo/`).
 - **Contract:** a YAML file that says what the table should look like: columns, types,
   primary key, which columns may be empty.
 - **OpenCode:** an open-source AI coding agent. It reads and writes files, and uses Claude.

@@ -2,7 +2,7 @@
 
 - **Diagram type:** C4 level 3, component diagram.
 - **Scope:** the Engine API container. Components are the Python modules in `engine/app/`,
-  plus the dbt Core command. Boxes outside the dashed line are other containers, shown for context.
+  plus the dbt Core and git commands. Boxes outside the dashed line are other containers, shown for context.
 - **Level above:** [2-containers.md](2-containers.md). Back to the [index](README.md).
 
 ```mermaid
@@ -12,7 +12,7 @@ title: "Components: Engine API container (C4 level 3)"
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart TB
   VITE("<b>Web server</b><br/><i>[Container: Node 22, Vite 5]</i><br/>Forwards /api/* calls<br/>from the web UI.")
-  PG[("<b>Warehouse</b><br/><i>[Container: database, PostgreSQL 16]</i><br/>Schemas engine and raw.")]
+  PG[("<b>Warehouse</b><br/><i>[Container: database, PostgreSQL 16]</i><br/>Schemas engine, raw, silver.")]
 
   subgraph ENGAPI["Engine API [Container: Python 3.12, FastAPI]"]
     direction TB
@@ -21,13 +21,15 @@ flowchart TB
     DB("<b>db.py</b><br/><i>[Component: Python, psycopg 3]</i><br/>Opens connections; creates<br/>schemas and tables on start.")
     ENG("<b>engine.py</b><br/><i>[Component: state machine]</i><br/>advance(): read, run, check,<br/>write. 3-try limit. answer().")
     ST("<b>state.py</b><br/><i>[Component: Python module]</i><br/>Loads and saves one engine.runs<br/>row; writes the history log.")
-    STEPS("<b>steps.py</b><br/><i>[Component: Python module]</i><br/>run() and check() of each step:<br/>pick, profile, load, contract, code.")
-    DBT("<b>dbt Core</b><br/><i>[Component: CLI 1.12, dbt-postgres]</i><br/>dbt parse checks the<br/>generated dbt project.")
+    STEPS("<b>steps.py</b><br/><i>[Component: Python module]</i><br/>run() and check() of each step:<br/>pick, profile, load, contract,<br/>code, pipeline, publish.")
+    DBT("<b>dbt Core</b><br/><i>[Component: CLI 1.12, dbt-postgres]</i><br/>dbt parse checks the project;<br/>dbt build makes the table + tests.")
+    GIT("<b>git</b><br/><i>[Component: CLI 2.47]</i><br/>Commits the code on<br/>a branch per run.")
     OCP("<b>opencode.py</b><br/><i>[Component: Python, httpx]</i><br/>ask_agent(): new session, send<br/>the task, wait (max 10 min).")
   end
 
   OUT[["<b>Output folder</b><br/><i>[Container: file store]</i><br/>output/#lt;table#gt;/ dbt project"]]
   OC("<b>OpenCode server</b><br/><i>[Container: Node 22, opencode]</i><br/>Runs the agent with Claude.")
+  REPO[["<b>Generated repo</b><br/><i>[Container: git repository]</i><br/>generated-repo/, one branch per run"]]
   LND[["<b>Landing folder</b><br/><i>[Container: file store]</i><br/>landing/*.csv, read-only"]]
 
   VITE -- "Forwards /api/* to<br/><i>[HTTP JSON :8000]</i>" --> MAIN
@@ -40,24 +42,28 @@ flowchart TB
   ENG -- "Calls run(), then check()<br/><i>[via Step objects]</i>" --> STEPS
   ST -- "Uses a connection<br/><i>[Python call]</i>" --> DB
   STEPS -- "Loads raw rows (COPY);<br/>checks contract vs data<br/><i>[Python call]</i>" --> DB
-  STEPS -- "Runs dbt parse<br/><i>[subprocess]</i>" --> DBT
+  STEPS -- "Runs dbt parse, dbt build<br/><i>[subprocess]</i>" --> DBT
+  STEPS -- "Runs git commands<br/><i>[subprocess]</i>" --> GIT
   STEPS -- "Asks the agent<br/><i>[Python call]</i>" --> OCP
   DB -- "Reads and writes<br/><i>[SQL, TCP :5432]</i>" --> PG
   STEPS -- "Writes dbt project files;<br/>reads agent files<br/><i>[file I/O]</i>" --> OUT
   DBT -- "Reads the project<br/><i>[file read]</i>" --> OUT
+  DBT -- "Builds silver.#lt;table#gt;, runs tests<br/><i>[SQL, dbt-postgres, TCP :5432]</i>" --> PG
+  GIT -- "Branch, commit<br/><i>[file I/O]</i>" --> REPO
+  STEPS -- "Copies the table's folder in<br/><i>[file I/O]</i>" --> REPO
   STEPS -- "Reads the CSV file<br/><i>[file read]</i>" --> LND
   OCP -- "Creates a session, sends the task<br/><i>[HTTP JSON :4096]</i>" --> OC
 
   classDef comp fill:#ffffff,stroke:#8fb2d6,stroke-width:2px,color:#10131a
   classDef cont fill:#ffffff,stroke:#2e6db0,stroke-width:2px,color:#10131a
-  class MAIN,WF,DB,ENG,ST,STEPS,DBT,OCP comp
-  class VITE,PG,OUT,OC,LND cont
+  class MAIN,WF,DB,ENG,ST,STEPS,DBT,GIT,OCP comp
+  class VITE,PG,OUT,OC,LND,REPO cont
   style ENGAPI fill:#ffffff,stroke:#2e6db0,stroke-width:2px,stroke-dasharray:8 5,color:#2e6db0
 ```
 
 `main.py` only turns HTTP calls into Python calls. `engine.py` does one step try per call
 (read state, run, check, write state) and keeps nothing in memory. `steps.py` holds each step's
-`run()` and `check()`. It is the only module that reaches the files, the agent and dbt.
+`run()` and `check()`. It is the only module that reaches the files, the agent, dbt and git.
 
 ## Key
 
@@ -83,12 +89,14 @@ No arrow here leaves your machine, so there is no red line. Full notation and ac
 | engine.py | Component | Python, state machine | `advance()`: read, run, check, write. 3-try limit. `answer()` for human answers | [engine.py](../../engine/app/engine.py), [HOW-IT-WORKS.md §4](../HOW-IT-WORKS.md#4-a-run-from-start-to-end) |
 | state.py | Component | Python module | Loads and saves one `engine.runs` row; writes `engine.run_events` | [state.py](../../engine/app/state.py) |
 | db.py | Component | Python, psycopg 3 | Opens connections; creates the schemas and tables on start | [db.py](../../engine/app/db.py) |
-| steps.py | Component | Python module | `run()` and `check()` of each step: pick, profile, load, contract, code | [steps.py](../../engine/app/steps.py), [HOW-IT-WORKS.md §5](../HOW-IT-WORKS.md#5-the-steps-of-create_model) |
+| steps.py | Component | Python module | `run()` and `check()` of each step: pick, profile, load, contract, code, pipeline, publish | [steps.py](../../engine/app/steps.py), [HOW-IT-WORKS.md §5](../HOW-IT-WORKS.md#5-the-steps-of-create_model) |
 | opencode.py | Component | Python, httpx | `ask_agent()`: new session, send the task, wait (max 10 min) | [opencode.py](../../engine/app/opencode.py) |
-| dbt Core | Component | CLI 1.12, dbt-postgres | `dbt parse` checks the generated dbt project | [requirements.txt](../../engine/requirements.txt), [dbt parse](https://docs.getdbt.com/reference/commands/parse) |
+| dbt Core | Component | CLI 1.12, dbt-postgres | `dbt parse` checks the generated project; `dbt build` makes `silver.<table>` and runs the tests | [requirements.txt](../../engine/requirements.txt), [dbt parse](https://docs.getdbt.com/reference/commands/parse), [dbt build](https://docs.getdbt.com/reference/commands/build) |
+| git | Component | CLI 2.47 (Debian package) | Makes the generated repo; commits each run on its own branch | [Dockerfile](../../engine/Dockerfile), `git()` in [steps.py](../../engine/app/steps.py) |
 | Web server | Container | Node 22, Vite 5 | Forwards `/api/*` calls from the web UI | [vite.config.js](../../web/vite.config.js) |
-| Warehouse | Container: database | PostgreSQL 16 | Schemas `engine` and `raw` | [docker-compose.yml](../../docker-compose.yml) |
+| Warehouse | Container: database | PostgreSQL 16 | Schemas `engine`, `raw` and `silver` | [docker-compose.yml](../../docker-compose.yml) |
 | Output folder | Container: file store | `output/` | `output/<table>/` dbt project | – |
+| Generated repo | Container: git repository | `generated-repo/` | One branch per run with the table's code | – |
 | OpenCode server | Container | Node 22, opencode 1.19.6 | Runs the agent with Claude | [opencode.json](../../opencode/opencode.json) |
 | Landing folder | Container: file store | `landing/`, read-only | The CSV files | [landing/](../../landing/) |
 
@@ -106,11 +114,15 @@ No arrow here leaves your machine, so there is no red line. Full notation and ac
 | engine.py | steps.py | Calls the step's `run()`, then its `check()` | Through `Step` objects |
 | state.py | db.py | Uses a connection | Python call |
 | steps.py | db.py | Loads raw rows (`COPY`); checks the contract against the data | Python call |
-| steps.py | dbt Core | Runs `dbt parse` | Subprocess |
+| steps.py | dbt Core | Runs `dbt parse` and `dbt build` | Subprocess |
+| steps.py | git | Runs git commands (`checkout`, `add`, `commit`, `show`) | Subprocess |
 | steps.py | opencode.py | Asks the agent (model steps only) | Python call |
 | db.py | Warehouse | Reads and writes | SQL, TCP :5432 |
 | steps.py | Output folder | Writes the fixed dbt files; reads the agent's files | File I/O |
 | dbt Core | Output folder | Reads the dbt project | File read |
+| dbt Core | Warehouse | Builds `silver.<table>` and runs the tests | SQL, dbt-postgres, TCP :5432 |
+| git | Generated repo | Makes a branch and a commit | File I/O |
+| steps.py | Generated repo | Copies the table's folder in (without `target/` and `logs/`) | File I/O |
 | steps.py | Landing folder | Reads the CSV file | File read |
 | opencode.py | OpenCode server | Creates a session, sends the task | HTTP JSON :4096 |
 

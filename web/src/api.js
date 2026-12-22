@@ -24,5 +24,5 @@ export const api = {
   runAll: (id) => call("POST", `/runs/${id}/run`),
   answer: (id, action, comment) =>
     call("POST", `/runs/${id}/answer`, { action, comment }),
-  preview: (id) => call("GET", `/runs/${id}/preview`),
+  preview: (id, layer = "raw") => call("GET", `/runs/${id}/preview?layer=${layer}`),
 };
