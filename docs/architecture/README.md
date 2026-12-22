@@ -6,7 +6,7 @@ They use the [C4 model](https://c4model.com): each level zooms into one box of t
 | # | File | C4 level | Scope |
 |---|------|----------|-------|
 | 1 | [1-system-context.md](1-system-context.md) | 1, system context | The system, its user, and the outside systems |
-| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: Docker services, the browser app, and the folders |
+| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: the 5 Docker services (with Airflow), the browser app, and the 3 folders (with the generated git repo) |
 | 3 | [3-engine-components.md](3-engine-components.md) | 3, components | Inside the Engine API container: the Python modules |
 | – | [why-opencode.md](why-opencode.md) | (not a diagram) | Why we use OpenCode, and where it beats the Claude Agent SDK |
 
@@ -16,6 +16,10 @@ Every diagram also has a table of its elements and a table of its arrows, so you
 where Mermaid is not drawn.
 
 What comes next: [PLAN.md](../PLAN.md).
+
+The source code of this project is on GitHub: <https://github.com/SergiiShust/data-ingest-engine>.
+That repo is **not** part of the running system, so it is not in the diagrams. Do not mix it up with
+`generated-repo/`: a local git repo, inside the system, that holds the code the engine generates.
 
 ---
 
@@ -55,9 +59,16 @@ Colours are light on purpose, so the diagrams print well.
 | CSV | Comma-separated values file |
 | CLI | Command-line interface (a program you run as a command) |
 | dbt | data build tool: turns SQL `select` files into tables and tests them |
+| dbt build | The dbt command that builds the tables and then runs the tests |
+| Airflow | A tool that runs jobs on a schedule |
+| DAG | Directed acyclic graph: Airflow's word for one job, a list of tasks in a fixed order |
+| git archive | The git command that copies the files of one branch (here `main`), as they are in the commit |
+| Branch, merge | A branch is a proposal (a pretend pull request); merge into `main` = accept it |
+| SQLite | A small database in one file. Airflow keeps its own state in it |
+| venv | A Python virtual environment: its own set of packages (dbt in the Airflow image) |
 | I/O | Input/output: reading and writing files |
 | TCP | The network protocol that Postgres connections use |
-| :5173 etc. | Port numbers. 5173 web UI, 8000 engine, 4096 OpenCode (inside Docker only), 5432 Postgres inside Docker (5433 from your Mac) |
+| :5173 etc. | Port numbers. 5173 web UI, 8000 engine, 8080 Airflow, 4096 OpenCode (inside Docker only), 5432 Postgres inside Docker (5433 from your Mac) |
 | psycopg 3 | The Python library for Postgres |
 | httpx | The Python library for HTTP calls |
 | FastAPI, Vite | A Python web framework; a JavaScript dev server and build tool |
@@ -79,6 +90,7 @@ Colours are light on purpose, so the diagrams print well.
 - [engine/app/](../../engine/app/): the engine's Python modules
 - [web/vite.config.js](../../web/vite.config.js): the `/api` proxy to the engine
 - [web/src/App.jsx](../../web/src/App.jsx), [web/src/api.js](../../web/src/api.js): the web page
+- [airflow/Dockerfile](../../airflow/Dockerfile), [airflow/dags/build_silver.py](../../airflow/dags/build_silver.py): the Airflow image and the DAG
 
 ### C4 and diagrams
 
@@ -99,6 +111,10 @@ Colours are light on purpose, so the diagrams print well.
 - Claude Agent SDK: <https://code.claude.com/docs/en/agent-sdk/overview>
 - Claude API (Anthropic): <https://platform.claude.com/docs/en/api/overview>
 - dbt `parse` command: <https://docs.getdbt.com/reference/commands/parse>
+- dbt `build` command: <https://docs.getdbt.com/reference/commands/build>
+- Airflow (quick start, `airflow standalone`): <https://airflow.apache.org/docs/apache-airflow/stable/start.html>
+- Airflow DAGs: <https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html>
+- `git archive`: <https://git-scm.com/docs/git-archive>
 - PostgreSQL 16 `COPY`: <https://www.postgresql.org/docs/16/sql-copy.html>
 - PostgreSQL 16 `pg_input_is_valid` (used by the contract check): <https://www.postgresql.org/docs/16/functions-info.html>
 - FastAPI: <https://fastapi.tiangolo.com/>

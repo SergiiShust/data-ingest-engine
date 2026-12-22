@@ -26,7 +26,7 @@ flowchart LR
   linkStyle 1 stroke:#c0392b,stroke-width:2.5px
 ```
 
-The data engineer works only with the engine. The engine needs one outside system: the Anthropic API,
+The data engineer works only with the system (the engine's web page, Airflow, and the folders). The engine needs one outside system: the Anthropic API,
 which hosts the Claude model. That is the only call that leaves your machine (red arrow).
 
 ## Key
@@ -46,15 +46,15 @@ Full notation and acronyms: [README.md](README.md#notation-the-same-in-all-diagr
 
 | Name | Type | Technology | Description | Reference |
 |------|------|------------|-------------|-----------|
-| Data engineer | Person | – | Puts CSV files in `landing/`, starts runs, approves or comments on contracts | [HOW-IT-WORKS.md §7](../HOW-IT-WORKS.md#7-the-web-page) |
-| Data Ingest Engine | Software system | Docker Compose: Postgres, Python, Node, OpenCode | State machine: CSV → raw table → contract → dbt code → silver table → git. Code checks every step; 3 failed tries, then it asks a human | [docker-compose.yml](../../docker-compose.yml) |
+| Data engineer | Person | – | Puts CSV files in `landing/`, starts runs, approves or comments on contracts, merges a run's branch in `generated-repo/`, watches Airflow | [HOW-IT-WORKS.md §7](../HOW-IT-WORKS.md#7-the-web-page) |
+| Data Ingest Engine | Software system | Docker Compose: Postgres, Python, Node, OpenCode, Airflow | State machine: CSV → raw table → contract → dbt code → silver table → git. Code checks every step; 3 failed tries, then it asks a human. Airflow rebuilds the merged tables every day | [docker-compose.yml](../../docker-compose.yml) |
 | Anthropic API | Software system, external | HTTPS API, model `claude-sonnet-5-5` | Hosts Claude, which writes the contract and the dbt code | [opencode.json](../../opencode/opencode.json), [Claude API](https://platform.claude.com/docs/en/api/overview) |
 
 ## Arrows
 
 | From | To | What it means | Technology / protocol |
 |------|----|---------------|-----------------------|
-| Data engineer | Data Ingest Engine | Uses the web UI; drops CSV files into `landing/` | HTTP :5173, file copy |
+| Data engineer | Data Ingest Engine | Uses the web UI and the Airflow UI; drops CSV files into `landing/` | HTTP :5173 and :8080, file copy |
 | Data Ingest Engine | Anthropic API | Asks Claude to write the contract and the dbt code | HTTPS, only from the OpenCode container |
 
 ## References

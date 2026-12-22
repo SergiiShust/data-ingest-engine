@@ -65,13 +65,18 @@ And three folders:
 How they talk to each other:
 
 ```
-Browser  ──>  web (React)  ──/api/...──>  engine (Python)  ──>  postgres
-                                              │   │
-                                              │   └── reads CSV files from landing/
-                                              │
-                                              └──HTTP──>  opencode  ──>  Claude (Anthropic API)
-                                                             │
-                                                             └── writes files to output/<table>/
+Browser ──> web (React) ──/api/...──> engine (Python) ────────────────────> postgres
+                                       │  │  │                            (raw + silver)
+                                       │  │  └── reads CSV files from landing/   ▲
+                                       │  │                                       │ dbt build, daily
+                                       │  └── git commit ──> generated-repo/ ──> airflow
+                                       │                     (branch per run)  (reads main only)
+                                       │
+                                       └──HTTP──> opencode ──> Claude (Anthropic API)
+                                                     │
+                                                     └── writes files to output/<table>/
+
+Browser ──> airflow UI (http://localhost:8080)
 ```
 
 The web page never talks to the database. It only calls the engine API.
