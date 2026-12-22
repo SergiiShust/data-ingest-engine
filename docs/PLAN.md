@@ -57,7 +57,7 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 
 ## Phases
 
-**Now: phase 3** (branch `phase-3`). `run_pipeline` and `publish` are built; Airflow is next.
+**Phase 3 is done** (branch `phase-3`). Next: phase 4 (optional), or the open questions below.
 
 ### Phase 1: CSV to Postgres raw, no model — DONE (commit f14dc8f)
 
@@ -122,7 +122,7 @@ contract, comments, the agent's replies, the generated files, and the check resu
 - **Contract rules** (for example "amount >= 0"): in the first plan, not built.
 - **Idea:** give the agent the last check message when a try fails, so the next try can fix it.
 
-### Phase 3: run the pipeline and publish
+### Phase 3: run the pipeline and publish — DONE (branch `phase-3`)
 
 - **`run_pipeline`** — DONE: dbt builds `silver.<table>` from `raw.<table>`.
   Check: `dbt build` passes (tests too), every model and test is `success`/`pass` in
@@ -131,11 +131,14 @@ contract, comments, the agent's replies, the generated files, and the check resu
   git repo, `generated-repo/` (mounted as `/repo`, engine only). One branch per run,
   `run-<id>-<table>`, made from `main`: a pretend PR. Check: the branch points at the commit, the
   commit has the files, and its `contract.yml` is the approved one.
-- **Airflow** — next: Airflow (Docker) with a DAG that runs dbt.
+- **Airflow** — DONE: container `airflow` (3.4.1, `airflow standalone`), port 8080, DAG
+  `build_silver`: daily, `git archive main` from `generated-repo/` (read-only mount), then
+  `dbt build` per table folder. dbt is in its own venv in the Airflow image.
 
 Tested (2026-12-22) on a copy of the real Claude run for `customers.csv`: both steps passed.
 Also tested a failing dbt test (a duplicate key in `raw.customers`): 3 failed tries, the question,
-fix, Retry, done.
+fix, Retry, done. Airflow tested with an empty `main` (passes, says "no tables"), then after a merge
+of `run-18-customers` (rebuilt `silver.customers`, 8/8 passed; the unmerged `run-19` was not used).
 
 #### Phase 3: decisions made while building (can change)
 
@@ -143,13 +146,21 @@ fix, Retry, done.
   user owns, so every git command passes `-c safe.directory=/repo`.
 - **No human step before `publish`.** You already approved the contract, and `dbt build` checks the
   code. The branch is the "PR": nothing is merged into `main` by the engine.
-- **The repo's `main` stays almost empty** (only `.gitignore`). Merge a branch yourself if you want.
+- **The repo's `main` only gets what you merge.** Merging a branch = approving the PR.
+- **Airflow builds only merged code** (decided 2026-12-22, user's choice): `git archive main`,
+  never the branches or `output/`.
+- **Airflow is simple on purpose:** one container, SQLite for Airflow's own state, no login.
+  The DAG starts paused (Airflow's default).
 
-#### Phase 3: open questions
+#### Phase 3: known limits and ideas (for later)
 
-- **Airflow:** what does the DAG do? Ideas: one DAG per table that runs `dbt build` from the
-  generated repo, or one DAG that builds all tables. Does Airflow read the code from
-  `generated-repo/` (only merged code on `main`) or from `output/`?
+- **Two places build silver:** the engine (`run_pipeline`) and Airflow both run `dbt build` into
+  the same `silver` schema. A run that is not merged still changes `silver.<table>` until Airflow
+  builds it again from `main`. Idea: the engine builds into a test schema (for example `silver_run_<id>`).
+- **One task for all tables:** one failing table makes the whole task red. Idea: one task per table
+  (Airflow dynamic task mapping).
+- **raw is not reloaded by Airflow:** it rebuilds silver from the raw table that the last engine run
+  loaded. New CSV data needs a new engine run (or a future `incremental_load` workflow).
 
 ### Phase 4 (optional)
 

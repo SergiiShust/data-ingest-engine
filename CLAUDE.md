@@ -39,11 +39,14 @@ Architecture diagrams (C4, Mermaid): `docs/architecture/`. Update them when cont
 - `output/`: generated files, one folder per table (git-ignored)
 - `web/src/`: React UI (Vite). `App.jsx`, `api.js`
 - `landing/`: CSV files to ingest (mounted read-only into the engine)
+- `airflow/`: the Airflow image and `dags/build_silver.py` (builds what is merged into main)
+- `generated-repo/`: separate local git repo for generated code, one branch per run (git-ignored)
 
 ## Local addresses
 
 - Web UI: http://localhost:5173
 - Engine API docs: http://localhost:8000/docs
+- Airflow: http://localhost:8080 (no login, local only)
 - Postgres: `localhost:5433` (not 5432: another container on this machine uses 5432), user/password `engine`, db `warehouse`
 
 ## Secrets

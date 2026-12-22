@@ -8,7 +8,9 @@ This document explains what the app does, step by step, in simple words.
 - **Phase 3:** dbt **builds** the typed table (`silver.<table>`) and runs the tests.
   Then the engine **commits** the code to a separate local git repository. Plain code, no AI model.
 
-Phases 1 and 2 are done. Phase 3 is half done: `dbt build` and git work; Airflow is not built yet.
+  **Airflow** rebuilds the silver tables every day, from the code you merged into `main`.
+
+All three phases are done.
 
 Architecture diagrams (C4 model: context, containers, engine components) and why we use OpenCode:
 [docs/architecture/](architecture/README.md).
@@ -37,7 +39,7 @@ Why this way?
 
 ## 2. The parts (Docker services)
 
-Everything runs in Docker. `docker-compose.yml` starts 4 services:
+Everything runs in Docker. `docker-compose.yml` starts 5 services:
 
 | Service    | What it is                                | Address                        |
 |------------|-------------------------------------------|--------------------------------|
@@ -45,6 +47,7 @@ Everything runs in Docker. `docker-compose.yml` starts 4 services:
 | `engine`   | Python state machine + API (+ dbt)        | http://localhost:8000/docs     |
 | `web`      | React web page                            | http://localhost:5173          |
 | `opencode` | The AI coding agent, as an HTTP server    | only inside Docker: `http://opencode:4096` |
+| `airflow`  | Runs the merged dbt code every day (phase 3) | http://localhost:8080 (no login) |
 
 And three folders:
 
@@ -56,7 +59,7 @@ And three folders:
   the contract and code text in the database (`artifacts`), so the web page shows the right
   version for every run. You can delete `output/` any time.
 - `generated-repo/`: a **separate git repository** for the generated code (phase 3).
-  Only the engine sees it (as `/repo`). Each run gets its own branch. It is not part of this
+  The engine writes it (as `/repo`); Airflow only reads `main`. Each run gets its own branch. It is not part of this
   git repo; it has its own history. The engine makes it the first time it needs it.
 
 How they talk to each other:
@@ -354,6 +357,44 @@ git -C generated-repo show run-18-customers --stat
 ```
 
 To "merge the PR" yourself: `git -C generated-repo merge run-18-customers`.
+Then Airflow builds it (see 5b).
+
+---
+
+## 5b. Airflow: build the merged code every day
+
+The engine makes the code once. **Airflow** runs it again and again, on a schedule.
+It is a separate container (`airflow`), and it does not talk to the engine.
+
+http://localhost:8080 shows the DAG `build_silver` (a DAG is Airflow's word for a workflow).
+The code is in `airflow/dags/build_silver.py`. It has two tasks:
+
+1. **`export_main`**: `git archive main` copies the files **as they are in `main`** into a fresh
+   folder. So only code that you merged is built. A branch you did not merge is never used,
+   and neither are the files in `output/`.
+2. **`dbt_build`**: for every table folder, `dbt build` (build `silver.<table>`, run the tests).
+   If one table fails, the others are still built, and the task fails at the end.
+   If `main` has no tables yet, it says so and passes.
+
+The flow from a new CSV file to a daily table:
+
+```
+engine run (steps 1-8) → branch run-<id>-<table> → you merge it into main → Airflow builds it daily
+```
+
+How to use it:
+
+- A new DAG starts **paused**. Click the toggle next to `build_silver` to turn on the daily schedule.
+- Press **Trigger** (▶) to run it now. Click a task, then **Logs**, to see dbt's output.
+- From the terminal: `docker compose exec airflow airflow dags test build_silver`
+
+How it is set up (simple, for learning):
+
+- `airflow standalone`: all Airflow parts in one container. Airflow keeps its own state in a
+  SQLite file (in the Docker volume `airflow-data`), not in our Postgres.
+- No login page (`SIMPLE_AUTH_MANAGER_ALL_ADMINS`). Fine on your own computer only.
+- dbt is in its own Python virtual environment (`/home/airflow/dbt-venv`), so dbt's packages
+  and Airflow's packages cannot clash. Same dbt versions as in the engine.
 
 After a run, the folder looks like this:
 
@@ -556,13 +597,19 @@ docker compose exec postgres psql -U engine -d warehouse
 
 # the separate git repo with the generated code
 git -C generated-repo log --all --oneline --graph
+git -C generated-repo merge run-18-customers     # "merge the PR": Airflow builds it from now on
+
+# run the Airflow DAG now, in the terminal
+docker compose exec airflow airflow dags test build_silver
+docker compose logs -f airflow
 ```
 
 ---
 
 ## 12. What comes next
 
-- **Phase 3 (the rest):** Airflow runs dbt on a schedule.
+- **Phase 4 (optional):** Snowflake as a second target, more workflows (`update_model`,
+  `incremental_load`, `full_reload`), skills for the agent.
 - **Later, maybe:** column renames in the contract; one output folder per run;
   rules in the contract. See `docs/PLAN.md`.
 
@@ -580,6 +627,7 @@ git -C generated-repo log --all --oneline --graph
 - **Raw layer:** data exactly as it came, all text.
 - **Silver layer:** cleaned, typed data (built by dbt in step 7).
 - **Generated repo:** the separate git repository with the generated code (`generated-repo/`).
+- **Airflow:** a tool that runs jobs on a schedule. A job is a **DAG**: tasks in a fixed order.
 - **Contract:** a YAML file that says what the table should look like: columns, types,
   primary key, which columns may be empty.
 - **OpenCode:** an open-source AI coding agent. It reads and writes files, and uses Claude.

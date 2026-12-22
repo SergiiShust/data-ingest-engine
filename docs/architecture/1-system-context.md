@@ -10,11 +10,11 @@ title: "System context: Data Ingest Engine (C4 level 1)"
 ---
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart LR
-  P(["<b>Data engineer</b><br/><i>[Person]</i><br/>Puts CSV files in landing/,<br/>starts runs, approves or<br/>comments on contracts."])
-  S("<b>Data Ingest Engine</b><br/><i>[Software system]</i><br/>State machine that turns a CSV file<br/>into a raw Postgres table, an approved<br/>data contract, dbt code and a typed<br/>silver table. Code checks<br/>each step; after 3 failed tries it asks you.")
+  P(["<b>Data engineer</b><br/><i>[Person]</i><br/>Puts CSV files in landing/,<br/>starts runs, approves or<br/>comments on contracts,<br/>merges branches."])
+  S("<b>Data Ingest Engine</b><br/><i>[Software system]</i><br/>State machine that turns a CSV file<br/>into a raw Postgres table, an approved<br/>data contract, dbt code and a typed<br/>silver table. Code checks<br/>each step; after 3 failed tries it asks you.<br/>Airflow rebuilds merged tables daily.")
   A("<b>Anthropic API</b><br/><i>[Software system, external]</i><br/>Hosts the Claude model<br/>(claude-sonnet-5-5) that writes<br/>the contract and the dbt code.")
 
-  P -- "Uses the web UI;<br/>drops CSV files<br/><i>[HTTP :5173, file copy]</i>" --> S
+  P -- "Uses the web UI;<br/>drops CSV files; uses Airflow UI<br/><i>[HTTP :5173, :8080, file copy]</i>" --> S
   S -- "Asks Claude to write<br/>contract and dbt code<br/><i>[HTTPS, via OpenCode]</i>" --> A
 
   classDef person fill:#ffffff,stroke:#0b4f8a,stroke-width:3px,color:#10131a

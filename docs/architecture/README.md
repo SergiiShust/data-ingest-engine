@@ -1,6 +1,6 @@
 # Architecture: C4 diagrams
 
-These files show how the Data Ingest Engine works **today** (phase 3: `dbt build` and git are built; Airflow is not yet).
+These files show how the Data Ingest Engine works **today** (phase 3 done: `dbt build`, git and Airflow).
 They use the [C4 model](https://c4model.com): each level zooms into one box of the level above.
 
 | # | File | C4 level | Scope |
@@ -15,8 +15,7 @@ GitHub and most editors (VS Code with a Mermaid extension) draw them.
 Every diagram also has a table of its elements and a table of its arrows, so you can read it even
 where Mermaid is not drawn.
 
-Not shown, because it is not built yet: Airflow (the last part of phase 3).
-See [PLAN.md](../PLAN.md).
+What comes next: [PLAN.md](../PLAN.md).
 
 ---
 
@@ -73,7 +72,7 @@ Colours are light on purpose, so the diagrams print well.
 
 - [HOW-IT-WORKS.md](../HOW-IT-WORKS.md): how the code works, step by step
 - [PLAN.md](../PLAN.md): decisions, phases and open questions
-- [docker-compose.yml](../../docker-compose.yml): the 4 services, ports and mounted folders
+- [docker-compose.yml](../../docker-compose.yml): the 5 services, ports and mounted folders
 - [opencode/opencode.json](../../opencode/opencode.json): the model and the agent's permissions
 - [opencode/Dockerfile](../../opencode/Dockerfile): the OpenCode image (version pinned)
 - [engine/Dockerfile](../../engine/Dockerfile), [engine/requirements.txt](../../engine/requirements.txt): the engine image and its libraries

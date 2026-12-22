@@ -68,5 +68,28 @@ services:
     depends_on:
       - engine
 
+  # Airflow: runs the generated dbt code on a schedule (DAG build_silver).
+  # "airflow standalone" runs all Airflow parts in one container, with a SQLite database
+  # for Airflow's own state. Good for learning; a real setup uses Postgres and more containers.
+  airflow:
+    build: ./airflow
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"                # only our DAG, no example DAGs
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/state/airflow.db
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"  # local only: no login page
+      DBT_PASSWORD: engine                                  # read by the generated profiles.yml
+      DO_NOT_TRACK: "1"                                     # dbt: do not send usage data
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags   # our DAG file(s)
+      - ./generated-repo:/repo:ro          # the generated code; the DAG reads only main
+      - airflow-data:/opt/airflow/state    # keeps Airflow's database between restarts
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  airflow-data:
