@@ -9,6 +9,8 @@ These two files are loaded with this one (the `@` imports them):
 - Plan, decisions, phases and open questions (says which phase is next): @docs/PLAN.md
 - How the current code works: @docs/HOW-IT-WORKS.md
 
+Architecture diagrams (C4, Mermaid): `docs/architecture/`. Update them when containers, modules or calls change.
+
 ## How the user wants it
 
 - **Simple English** everywhere: code comments, docs, and answers. Short sentences.

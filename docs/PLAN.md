@@ -37,6 +37,9 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
   `POST /session/{id}/message` sends the task and **returns when the agent is done** (synchronous).
   The newer `/api/session/{id}/prompt` only queues the task and needs an "experimental" wait
   endpoint, so we do not use it. The full API is at `http://<opencode>:4096/doc`.
+- **OpenCode vs Claude Agent SDK vs a plain API call:** compared in
+  [architecture/why-opencode.md](architecture/why-opencode.md). For now we keep OpenCode;
+  compare again in phase 3 on a real multi-step task.
 
 ---
 

@@ -8,6 +8,9 @@ This document explains what the app does, step by step, in simple words.
 
 Both phases are done. Phase 3 (dbt builds the tables, Airflow, git) is next.
 
+Architecture diagrams (C4 model: context, containers, engine components) and why we use OpenCode:
+[docs/architecture/](architecture/README.md).
+
 ---
 
 ## 1. The big idea
@@ -64,6 +67,8 @@ Browser  ──>  web (React)  ──/api/...──>  engine (Python)  ──>  
 ```
 
 The web page never talks to the database. It only calls the engine API.
+
+The full container diagram, with every arrow and its protocol: [architecture/2-containers.md](architecture/2-containers.md).
 
 **Only `opencode` talks to the model.** It is the only container that gets
 `ANTHROPIC_API_KEY` (from `.env`). The engine never calls the model itself.
