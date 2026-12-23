@@ -1,0 +1,28 @@
+# Business entities for the user's domain.
+# The metadata harvester maps each table and column to one of these.
+# Start small: add new entities as new data arrives.
+
+entities:
+  - name: customer
+    description: A person or business that buys services.
+
+  - name: vehicle
+    description: A car, truck, or other vehicle that gets serviced.
+
+  - name: repair_order
+    description: A work order for one visit to the shop.
+
+  - name: appointment
+    description: A scheduled visit for a vehicle.
+
+  - name: estimate
+    description: A price quote for work on a vehicle.
+
+  - name: part
+    description: A physical part used in a repair.
+
+  - name: technician
+    description: A person who does the repair work.
+
+  - name: center
+    description: A service center or shop location.

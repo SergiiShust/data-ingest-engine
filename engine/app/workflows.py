@@ -11,11 +11,17 @@ from .steps import (
     check_code,
     check_contract,
     check_file_picked,
+    check_harvest,
+    check_knowledge,
     check_profile,
     check_pipeline,
     check_published,
     check_raw_loaded,
+    check_vectors,
+    build_knowledge,
+    build_vectors,
     generate_code,
+    harvest_metadata,
     load_raw,
     pick_file,
     profile_source,
@@ -43,6 +49,10 @@ WORKFLOWS: dict[str, list[Step]] = {
         # Phase 3: dbt builds the silver table and tests it, then git saves the code.
         Step("run_pipeline", run=run_pipeline, check=check_pipeline),
         Step("publish", run=publish, check=check_published),
+        # Phase 5: turn the generated code into searchable knowledge.
+        Step("harvest_metadata", run=harvest_metadata, check=check_harvest),
+        Step("build_knowledge", run=build_knowledge, check=check_knowledge),
+        Step("build_vectors", run=build_vectors, check=check_vectors),
     ],
     # Ideas for later:
     # "update_model":     change an existing model when the CSV gets new columns

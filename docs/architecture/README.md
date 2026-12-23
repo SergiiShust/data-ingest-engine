@@ -1,12 +1,12 @@
 # Architecture: C4 diagrams
 
-These files show how the Data Ingest Engine works **today** (phase 3 done: `dbt build`, git and Airflow).
+These files show how the Data Ingest Engine works **today** (phase 3 done, phase 5 in progress: knowledge graph, vector search, Context API).
 They use the [C4 model](https://c4model.com): each level zooms into one box of the level above.
 
 | # | File | C4 level | Scope |
 |---|------|----------|-------|
 | 1 | [1-system-context.md](1-system-context.md) | 1, system context | The system, its user, and the outside systems |
-| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: the 6 Docker services (two Postgres databases, Airflow), the browser app, and the 3 folders (with the generated git repo) |
+| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: the 9 Docker services (two Postgres databases, Airflow, Neo4j, Qdrant, Context API), the browser app, and the 4 folders |
 | 3 | [3-engine-components.md](3-engine-components.md) | 3, components | Inside the Engine API container: the Python modules |
 | – | [why-opencode.md](why-opencode.md) | (not a diagram) | Why we use OpenCode, and where it beats the Claude Agent SDK |
 

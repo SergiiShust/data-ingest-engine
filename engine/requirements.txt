@@ -5,3 +5,7 @@ httpx>=0.27,<1        # to call the OpenCode server
 pyyaml>=6,<7          # to read the contract and dbt files
 dbt-core>=1.12,<1.13  # dbt Core (stable line; stops pip from picking a beta)
 dbt-postgres>=1.9,<2  # dbt for Postgres, to check the generated code with "dbt parse"
+# Phase 5: knowledge graph and vector search
+neo4j>=5.20,<6        # Neo4j Python driver (the build_knowledge step writes to Neo4j)
+qdrant-client>=1.12,<2  # Qdrant Python client (the build_vectors step writes to Qdrant)
+fastembed>=0.4,<1     # lightweight embeddings on CPU (ONNX, no GPU needed)

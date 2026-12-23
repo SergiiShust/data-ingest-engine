@@ -52,6 +52,8 @@ services:
       OUTPUT_DIR: /output                  # generated code goes here
       REPO_DIR: /repo                      # git repo where the publish step commits the code
       OPENCODE_URL: http://opencode:4096   # the AI agent server
+      NEO4J_URL: bolt://neo4j:7687         # knowledge graph (phase 5)
+      QDRANT_URL: http://qdrant:6333       # vector search (phase 5)
       DBT_PASSWORD: engine                 # read by the generated profiles.yml
       DO_NOT_TRACK: "1"                    # dbt: do not send usage data
     volumes:
@@ -61,6 +63,7 @@ services:
       - ./engine/app:/code/app     # live code reload while you edit
     ports:
       - "8000:8000"
+    env_file: .env                       # for ANTHROPIC_API_KEY (embeddings in phase 5)
     depends_on:
       engine-db:
         condition: service_healthy
@@ -68,6 +71,10 @@ services:
         condition: service_healthy
       opencode:
         condition: service_started
+      neo4j:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
 
   # OpenCode: the AI coding agent, as an HTTP server (only the engine calls it).
   # It is the ONLY service that gets the Anthropic API key and talks to the model.
@@ -114,7 +121,67 @@ services:
       warehouse:            # Airflow only needs the data, never the engine's memory
         condition: service_healthy
 
+  # ---------------------------------------------------------------------------
+  # Phase 5: Data Knowledge Context Platform
+  # Three new services: a knowledge graph, a vector database, and a context API.
+  # ---------------------------------------------------------------------------
+
+  # Neo4j: the knowledge graph. Nodes are entities, tables, columns, layers.
+  # Edges are derives_from, has_column, maps_to, same_as, references, in_layer.
+  # The browser UI is at http://localhost:7474 (no login needed for local use).
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: none                   # no password, local only
+      NEO4J_PLUGINS: '[]'               # no extra plugins
+    ports:
+      - "7474:7474"   # browser UI
+      - "7687:7687"   # bolt protocol (the Python driver uses this)
+    volumes:
+      - neo4j-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Qdrant: vector search over info cards and schema descriptions.
+  # The dashboard is at http://localhost:6333/dashboard.
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"   # HTTP API + dashboard
+      - "6334:6334"   # gRPC (the Python client can use either)
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:6333/healthz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Context API: an MCP server. The single door for humans and agents to ask
+  # about the data catalog. It queries Neo4j and Qdrant.
+  context-api:
+    build: ./context-api
+    environment:
+      NEO4J_URL: bolt://neo4j:7687
+      QDRANT_URL: http://qdrant:6333
+    env_file: .env                       # for ANTHROPIC_API_KEY (embeddings)
+    volumes:
+      - ./skills:/skills:ro              # skill .md files
+      - ./context-api/app:/code/app      # live code reload
+    ports:
+      - "9000:9000"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
 volumes:
   warehouse-data:
   engine-data:
   airflow-data:
+  neo4j-data:
+  qdrant-data:

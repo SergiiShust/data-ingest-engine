@@ -35,19 +35,24 @@ Architecture diagrams (C4, Mermaid): `docs/architecture/`. Update them when cont
 
 ## Layout
 
-- `engine/app/`: Python engine (FastAPI). `workflows.py`, `steps.py`, `engine.py`, `state.py`, `db.py`, `main.py`, `opencode.py`
+- `engine/app/`: Python engine (FastAPI). `workflows.py`, `steps.py`, `engine.py`, `state.py`, `db.py`, `main.py`, `opencode.py`, `knowledge.py`, `vectors.py`
 - `opencode/`: the OpenCode server image and its config `opencode.json` (model + agent permissions)
 - `output/`: generated files, one folder per table (git-ignored)
 - `web/src/`: React UI (Vite). `App.jsx`, `api.js`
 - `landing/`: CSV files to ingest (mounted read-only into the engine)
 - `airflow/`: the Airflow image and `dags/build_silver.py` (builds what is merged into main)
 - `generated-repo/`: separate local git repo for generated code, one branch per run (git-ignored)
+- `context-api/app/`: Context API (FastAPI + MCP). `main.py`, `tools.py`
+- `skills/`: skill `.md` files and `entities.yml` (mounted read-only into context-api)
 
 ## Local addresses
 
 - Web UI: http://localhost:5173
 - Engine API docs: http://localhost:8000/docs
 - Airflow: http://localhost:8080 (no login, local only)
+- Context API docs: http://localhost:9000/docs
+- Neo4j browser: http://localhost:7474 (no login)
+- Qdrant dashboard: http://localhost:6333/dashboard
 - Postgres warehouse (data: `raw`, `silver`): `localhost:5433` (not 5432: another container on this machine uses 5432), user/password `engine`, db `warehouse`
 - Postgres engine-db (run state: `engine.runs`): `localhost:5434`, user/password `engine`, db `engine`
 

@@ -10,7 +10,12 @@ This document explains what the app does, step by step, in simple words.
 
   **Airflow** rebuilds the silver tables every day, from the code you merged into `main`.
 
-All three phases are done.
+- **Phase 5:** the engine also writes **metadata** (an info card per table), builds a
+  **knowledge graph** in Neo4j (entities, tables, columns, how they relate), and stores
+  **vector embeddings** in Qdrant (for semantic search). A **Context API** (MCP server)
+  is the single door: a human or another agent asks, and it answers from the graph + vectors.
+
+Phases 1-3 are done. Phase 5 is in progress.
 
 Architecture diagrams (C4 model: context, containers, engine components) and why we use OpenCode:
 [docs/architecture/](architecture/README.md).
@@ -39,7 +44,7 @@ Why this way?
 
 ## 2. The parts (Docker services)
 
-Everything runs in Docker. `docker-compose.yml` starts 6 services:
+Everything runs in Docker. `docker-compose.yml` starts 9 services:
 
 | Service    | What it is                                | Address                        |
 |------------|-------------------------------------------|--------------------------------|
@@ -49,8 +54,11 @@ Everything runs in Docker. `docker-compose.yml` starts 6 services:
 | `web`      | React web page                            | http://localhost:5173          |
 | `opencode` | The AI coding agent, as an HTTP server    | only inside Docker: `http://opencode:4096` |
 | `airflow`  | Runs the merged dbt code every day (phase 3) | http://localhost:8080 (no login) |
+| `neo4j`    | Knowledge graph (phase 5)                 | http://localhost:7474 (browser), bolt :7687 |
+| `qdrant`   | Vector search (phase 5)                   | http://localhost:6333/dashboard |
+| `context-api` | The single door to the data catalog (phase 5) | http://localhost:9000/docs |
 
-And three folders:
+And four folders:
 
 - `landing/`: the **landing zone**. Put CSV files here. The engine can read them,
   but it cannot change them (the folder is mounted read-only).
@@ -62,6 +70,8 @@ And three folders:
 - `generated-repo/`: a **separate git repository** for the generated code (phase 3).
   The engine writes it (as `/repo`); Airflow only reads `main`. Each run gets its own branch. It is not part of this
   git repo; it has its own history. The engine makes it the first time it needs it.
+- `skills/`: **skill files** (phase 5). `.md` files that describe what each skill does.
+  The Context API reads them. First skill: `gap_analysis`.
 
 How they talk to each other:
 
@@ -70,17 +80,27 @@ How they talk to each other:
                                     ┌──────────────> engine-db
                                     │
 Browser ──> web (React) ──/api/...──> engine (Python) ────────────────────> warehouse
-                                       │  │  │                            (raw + silver)
-                                       │  │  └── reads CSV files from landing/   ▲
-                                       │  │                                       │ dbt build, daily
-                                       │  └── git commit ──> generated-repo/ ──> airflow
-                                       │                     (branch per run)  (reads main only)
-                                       │
-                                       └──HTTP──> opencode ──> Claude (Anthropic API)
-                                                     │
-                                                     └── writes files to output/<table>/
+                                       │  │  │  │  │                      (raw + silver)
+                                       │  │  │  │  └── reads CSV files from landing/   ▲
+                                       │  │  │  │                                       │ dbt build, daily
+                                       │  │  │  └── git commit ──> generated-repo/ ──> airflow
+                                       │  │  │                     (branch per run)  (reads main only)
+                                       │  │  │
+                                       │  │  └──HTTP──> opencode ──> Claude (Anthropic API)
+                                       │  │                │
+                                       │  │                └── writes files to output/<table>/
+                                       │  │
+                                       │  ├── writes nodes + edges ──> neo4j (knowledge graph)
+                                       │  │                               ▲
+                                       │  └── embeds info cards ──> qdrant (vector search)
+                                       │                               ▲
+                                       │                               │
+Human or agent ──> context-api ────────┘── reads skills/ (.md files)
+                   (MCP server, the single door)
 
 Browser ──> airflow UI (http://localhost:8080)
+Browser ──> neo4j browser (http://localhost:7474)
+Browser ──> qdrant dashboard (http://localhost:6333/dashboard)
 ```
 
 The web page never talks to the databases. It only calls the engine API.
@@ -240,6 +260,9 @@ All steps are in `engine/app/steps.py`. The order is in `engine/app/workflows.py
 | 6 | `generate_code`    | model  | 2     |
 | 7 | `run_pipeline`     | code   | 3     |
 | 8 | `publish`          | code   | 3     |
+| 9 | `harvest_metadata` | code   | 5     |
+| 10 | `build_knowledge` | code   | 5     |
+| 11 | `build_vectors`   | code   | 5     |
 
 ### Step 1: `pick_file`
 
@@ -378,6 +401,46 @@ git -C generated-repo show run-18-customers --stat
 To "merge the PR" yourself: `git -C generated-repo merge run-18-customers`.
 Then Airflow builds it (see 5b).
 
+
+### Step 9: `harvest_metadata`
+
+- **Does:** reads the contract, the profile, and the publish result.
+  Writes `info_card.yml` to `output/<table>/`: a YAML file with the table's
+  description, intent, source, layer, freshness, primary key, entity mapping,
+  and every column with its type and entity attribute.
+- **Checks:** the file is there, is valid YAML, has the required fields
+  (table, description, source, layer, primary_key, columns), and has the
+  right number of columns.
+
+This step uses no AI model. It builds the info card from data the earlier steps
+already collected.
+
+
+### Step 10: `build_knowledge`
+
+- **Does:** creates or updates nodes and edges in **Neo4j** for this table:
+  - Nodes: the entity, the raw table, the silver table, each column, and the layer.
+  - Edges: `IN_LAYER`, `HAS_COLUMN`, `MAPS_TO` (column → entity),
+    `DERIVES_FROM` (silver → raw).
+  Uses `MERGE` (create-or-update), so running the same table twice is safe.
+- **Checks:** at least one node was created. Reports the count of nodes and edges.
+
+You can see the graph at http://localhost:7474 (the Neo4j browser). Try the query:
+`MATCH (n) RETURN n` to see all nodes and edges.
+
+
+### Step 11: `build_vectors`
+
+- **Does:** embeds the info card into **Qdrant**. One vector point for the table
+  and one per column. The text that is embedded is a plain-English description
+  of what the table or column is. The embedding model is `all-MiniLM-L6-v2`
+  (384 dimensions), running locally on CPU via `fastembed` (no API key needed).
+- **Checks:** at least one point was upserted. Reports the count.
+
+You can see the vectors at http://localhost:6333/dashboard. The collection is
+`data_catalog`. Each point has a payload with the table name, column name,
+type, description, and the original text that was embedded.
+
 ---
 
 ## 5b. Airflow: build the merged code every day
@@ -420,6 +483,7 @@ After a run, the folder looks like this:
 ```
 output/customers/
   contract.yml        written by the agent (step 4), approved by you (step 5)
+  info_card.yml       written by harvest_metadata (step 9): description, entity, columns
   dbt_project.yml     written by code
   profiles.yml        written by code
   models/
@@ -449,7 +513,11 @@ After a successful run, `artifacts` looks like this (shortened):
                       "nodes": [{ "name": "model.customers.customers", "status": "success" }, ...],
                       "log_tail": "..." },
   "publish":        { "repo": "/repo", "branch": "run-18-customers", "commit": "c72588b7...",
-                      "files": ["customers/contract.yml", ...] }
+                      "files": ["customers/contract.yml", ...] },
+  "harvest_metadata": { "card_path": "/output/customers/info_card.yml",
+                        "card_yaml": "table: customers\n...", "table": "customers" },
+  "build_knowledge":  { "table": "customers", "nodes_created": 12, "edges_created": 18 },
+  "build_vectors":    { "table": "customers", "points_upserted": 8 }
 }
 ```
 
@@ -473,6 +541,42 @@ To try the human part: run `broken_products.csv`, wait for the question, fix lin
 and 6 in the file, press **Retry**. The run then finishes.
 
 You can add your own CSV files to `landing/`. Reload the web page to see them.
+
+---
+
+## 5c. The Context API: the single door (phase 5)
+
+http://localhost:9000/docs
+
+After a run, the knowledge graph (Neo4j) and the vector index (Qdrant) know about
+the table. The **Context API** lets a human or another AI agent ask questions.
+
+It has four tools, available as REST endpoints and (later) as MCP tools:
+
+| Tool | Endpoint | What it does |
+|------|----------|-------------|
+| `search_catalog` | `GET /api/search?q=...` | Vector search. "Where is vehicle repair cost?" Returns the most relevant tables and columns. |
+| `get_lineage` | `GET /api/lineage/{table}` | Graph traversal. "Where does customers come from?" Follows DERIVES_FROM edges. |
+| `ask_about_table` | `GET /api/table/{table}` | Full info: the table's properties, all its columns, entity mapping, lineage. |
+| `run_skill` | `POST /api/skill/{name}` | Runs a skill from `skills/`. First skill: `gap_analysis`. |
+
+**Gap analysis example:**
+```bash
+curl -X POST http://localhost:9000/api/skill/gap_analysis \
+  -H "Content-Type: application/json" \
+  -d '{"expected": ["customers", "orders", "vehicles"], "layer": "silver"}'
+```
+Returns: 2 of 3 found, 1 gap (vehicles).
+
+**Semantic search example:**
+```bash
+curl "http://localhost:9000/api/search?q=customer+email+address"
+```
+Returns the most relevant columns, even if you didn't name the exact table.
+
+The Context API is the same for humans and agents. An AI agent calls it via MCP
+(Model Context Protocol), using the same tools. The agent is an MCP client;
+the Context API is the MCP server.
 
 ---
 
@@ -536,10 +640,20 @@ engine/app/
   db.py          database connection; creates the tables on start
   main.py        the HTTP API (thin: it only calls engine.py and state.py)
   opencode.py    give one task to the OpenCode server and wait for it
+  knowledge.py   write nodes and edges to Neo4j (phase 5)
+  vectors.py     embed info cards and store them in Qdrant (phase 5)
 
 opencode/
   Dockerfile     the OpenCode server image (version pinned)
   opencode.json  the model, the API key (from .env) and what the agent may do
+
+context-api/app/
+  main.py        the Context API server (FastAPI + will add MCP)
+  tools.py       the four tools: search, lineage, table info, run_skill
+
+skills/
+  gap_analysis.md   the first skill: compare expected vs. actual tables
+  entities.yml      business entities for entity mapping
 
 web/src/
   App.jsx        the whole web page
@@ -624,16 +738,38 @@ git -C generated-repo merge run-18-customers     # "merge the PR": Airflow build
 # run the Airflow DAG now, in the terminal
 docker compose exec airflow airflow dags test build_silver
 docker compose logs -f airflow
+
+# --- Phase 5: knowledge platform ---
+
+# see the Neo4j knowledge graph in your browser
+# http://localhost:7474   then run:  MATCH (n) RETURN n
+
+# see the Qdrant vector index dashboard
+# http://localhost:6333/dashboard
+
+# search the data catalog (semantic search)
+curl "http://localhost:9000/api/search?q=customer+email"
+
+# ask about a table (full info + lineage)
+curl "http://localhost:9000/api/table/customers"
+
+# run gap analysis
+curl -X POST http://localhost:9000/api/skill/gap_analysis \
+  -H "Content-Type: application/json" \
+  -d '{"expected": ["customers", "orders", "vehicles"], "layer": "silver"}'
 ```
 
 ---
 
 ## 12. What comes next
 
+- **Phase 5 (in progress):** Data Knowledge Context Platform. Metadata harvester, knowledge
+  graph (Neo4j), vector index (Qdrant), Context API (MCP server), skills library.
+  See `docs/PLAN.md` for the full plan.
 - **Phase 4 (optional):** Snowflake as a second target, more workflows (`update_model`,
-  `incremental_load`, `full_reload`), skills for the agent.
+  `incremental_load`, `full_reload`).
 - **Later, maybe:** column renames in the contract; one output folder per run;
-  rules in the contract. See `docs/PLAN.md`.
+  rules in the contract; gold and diamond medallion layers. See `docs/PLAN.md`.
 
 ---
 
@@ -655,3 +791,14 @@ docker compose logs -f airflow
 - **OpenCode:** an open-source AI coding agent. It reads and writes files, and uses Claude.
 - **dbt:** a tool that turns SQL `select` files into tables, and tests them.
 - **Human step:** a step that a person does (Approve, or a comment for a new version). It has no code to run.
+- **Info card:** a YAML file per table with its description, intent, source, layer, entity mapping, and columns.
+- **Knowledge graph:** a graph of nodes (entities, tables, columns, layers) and edges (derives_from, has_column, maps_to). Stored in Neo4j.
+- **Neo4j:** a graph database. Nodes and edges, queried with Cypher.
+- **Qdrant:** a vector database. Stores embeddings (numbers that capture meaning) for semantic search.
+- **Embedding:** a list of numbers that captures the meaning of a text. Similar texts have similar embeddings.
+- **fastembed:** a lightweight Python library that turns text into embeddings on CPU, no GPU needed.
+- **Context API:** an MCP server that answers questions about the data catalog. The single door.
+- **MCP (Model Context Protocol):** a standard way for an AI agent to call tools on a server. JSON-RPC over HTTP.
+- **Skill:** a `.md` file in `skills/` that describes a reusable task (for example: gap analysis).
+- **Entity:** a business concept (Customer, Vehicle, RepairOrder). Tables and columns map to entities.
+- **Medallion:** the layer architecture: raw (as-is), silver (typed), gold (aggregated), diamond (curated).

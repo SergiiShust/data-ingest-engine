@@ -61,7 +61,8 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
 
 ## Phases
 
-**Phase 3 is done** (branch `phase-3`). Next: phase 4 (optional), or the open questions below.
+**Phase 3 is done** (branch `phase-3`). **Phase 5 is next** (Data Knowledge Context Platform).
+Phase 4 is optional and can be done later.
 
 ### Phase 1: CSV to Postgres raw, no model — DONE (commit f14dc8f)
 
@@ -166,11 +167,156 @@ of `run-18-customers` (rebuilt `silver.customers`, 8/8 passed; the unmerged `run
 - **raw is not reloaded by Airflow:** it rebuilds silver from the raw table that the last engine run
   loaded. New CSV data needs a new engine run (or a future `incremental_load` workflow).
 
-### Phase 4 (optional)
+### Phase 4 (optional, unchanged)
 
 - Try `fakesnow` or LocalStack Snowflake as a second target.
 - New workflows: `update_model` (CSV gets new columns), `incremental_load` (only new rows),
   `full_reload` (rebuild raw → silver).
-- Skills: keep them as `SKILL.md` files in a skills repo that the agent reads from disk.
-  *(Check where OpenCode expects skill files.)*
+
+### Phase 5: Data Knowledge Context Platform
+
+The engine so far is a **feeder**: CSV → raw → silver → git. Phase 5 turns it into a platform
+that also **knows** what the data is. Any human or AI agent can ask one endpoint and get an
+answer about the tables, their columns, how they relate, and where data is missing.
+
+The current engine stays. Six new building blocks sit on top of it.
+
+#### Phase 5 decisions (agreed with the user, 2026-12-22)
+
+- **Knowledge graph:** Neo4j in Docker (not plain Postgres tables, not RDF/Fuseki).
+  A proper graph database to learn graph concepts: nodes, edges, Cypher queries, traversal.
+- **Vector database:** Qdrant in Docker (not pgvector). A standalone vector DB to learn
+  vector search concepts: collections, points, payloads, embeddings, distance metrics.
+  pgvector can run in Docker, but it hides vector-DB thinking behind Postgres SQL.
+  At our small scale neither one wins on performance, so we pick the one that teaches more.
+- **Context API:** an MCP server (Model Context Protocol). Python SDK, Streamable HTTP transport.
+  One endpoint: a human asks via the web UI, another agent asks via MCP (agent-to-tool).
+  MCP does not define agent-to-agent messaging; the other agent is an MCP client calling our
+  server's tools. That is enough.
+- **Skills:** `.md` files on disk, in `skills/`. The context API reads and uses them.
+  First skill: `gap_analysis` (what data should exist but doesn't).
+- **Medallion extended:** raw → silver → gold → diamond. Each layer is documented in info cards
+  and in the knowledge graph. Gold and diamond layers need new workflows (later); the metadata
+  infrastructure to describe them is built now.
+- **Embeddings:** the Anthropic API (Claude) for embedding text. The engine already has the key
+  via the `opencode` service; the new `context-api` service also gets `env_file: .env`.
+
+#### Phase 5 building blocks
+
+| # | Block | What it does | New service? | Tech |
+|---|-------|-------------|-------------|------|
+| 1 | **Metadata harvester** | New engine step after `publish`. Reads the contract + profile and writes `info_card.yml` per table. | No | Python, writes files + artifacts |
+| 2 | **Knowledge graph** | New engine step. Creates nodes (entities, tables, columns, layers) and edges (derives_from, has_column, maps_to) in Neo4j. | **Yes: `neo4j`** | Neo4j in Docker, `neo4j` Python driver |
+| 3 | **Vector index** | New engine step. Embeds info cards + schema descriptions into Qdrant. | **Yes: `qdrant`** | Qdrant in Docker, `qdrant-client` Python SDK |
+| 4 | **Context API** | MCP server. Tools: `search_catalog`, `get_lineage`, `ask_about_table`. Queries Neo4j + Qdrant. | **Yes: `context-api`** | Python, MCP SDK, Streamable HTTP |
+| 5 | **Skills library** | `.md` files in `skills/`. The context API reads them and can invoke them. | No | Markdown files on disk |
+| 6 | **Medallion extended** | Layers raw/silver/gold/diamond, each documented in info cards and knowledge graph nodes. | No | Convention + metadata |
+
+#### Phase 5 new steps in `create_model`
+
+The existing 8 steps stay. Three new steps are added after `publish`:
+
+| # | Step | Who | What |
+|---|------|-----|------|
+| 9 | `harvest_metadata` | code | Read the contract + profile + publish result. Write `info_card.yml` to `output/<table>/`. |
+| 10 | `build_knowledge` | code | Create/update nodes and edges in Neo4j for this table, its columns, and their entity mappings. |
+| 11 | `build_vectors` | code | Embed the info card + schema descriptions into Qdrant. |
+
+All three steps have code checks. No AI model needed: the info card is built from data we
+already have (the contract, the profile, the publish result).
+
+#### Phase 5 new Docker services
+
+Three new containers join the six we already have:
+
+| Service | Image | Port | What it does |
+|---------|-------|------|-------------|
+| `neo4j` | `neo4j:5-community` | `7474` (browser), `7687` (bolt) | Knowledge graph: nodes + edges |
+| `qdrant` | `qdrant/qdrant:latest` | `6333` (HTTP), `6334` (gRPC) | Vector search: embedded info cards |
+| `context-api` | custom (Python) | `9000` | MCP server: the single door |
+
+#### Phase 5 the info card
+
+One YAML file per table, written by `harvest_metadata` to `output/<table>/info_card.yml`:
+
+```yaml
+table: customers
+description: One row per retail customer.
+intent: Track customer identity and contact info for the business.
+source: landing/customers.csv
+layer: silver
+freshness: on-demand (engine run)
+primary_key: customer_id
+entity: customer
+related_tables: []
+columns:
+  - name: customer_id
+    type: integer
+    nullable: false
+    entity_attribute: customer.id
+    description: Unique identifier for the customer.
+  - name: email
+    type: text
+    nullable: true
+    entity_attribute: customer.email
+    description: Primary contact email address.
+```
+
+The entity mapping starts simple: table name → entity name, column → entity.attribute.
+A finite set of business entities (for the user's domain: repair_order, appointment, vehicle,
+customer, estimate, part, technician, center) is defined in `skills/entities.yml`.
+
+#### Phase 5 the knowledge graph (Neo4j)
+
+Nodes and their labels:
+
+- `(:Entity {name, description})` — a business concept (Customer, Vehicle, RepairOrder)
+- `(:Table {name, layer, source, freshness})` — a data table (raw.customers, silver.customers)
+- `(:Column {name, type, nullable, description})` — a column in a table
+- `(:Layer {name, description, standards})` — a medallion layer (raw, silver, gold, diamond)
+
+Edges:
+
+- `(:Table)-[:IN_LAYER]->(:Layer)` — the table belongs to this layer
+- `(:Table)-[:HAS_COLUMN]->(:Column)` — the table has this column
+- `(:Column)-[:MAPS_TO]->(:Entity)` — the column represents this entity attribute
+- `(:Table)-[:DERIVES_FROM]->(:Table)` — silver.customers derives from raw.customers
+- `(:Column)-[:SAME_AS]->(:Column)` — same data in a different table (lineage)
+- `(:Column)-[:REFERENCES]->(:Column)` — a foreign key or business link
+
+#### Phase 5 the context API (MCP tools)
+
+The MCP server exposes these tools:
+
+- **`search_catalog(query)`** — vector search over info cards. "Where is vehicle repair cost?"
+  Returns the most relevant tables and columns.
+- **`get_lineage(table)`** — graph traversal. "Where does silver.customers come from?"
+  Returns the chain: landing file → raw table → silver table.
+- **`ask_about_table(table)`** — returns the full info card, the graph neighborhood,
+  and the entity mapping.
+- **`run_skill(skill_name, params)`** — reads a skill `.md` file and executes it.
+  First skill: `gap_analysis`.
+
+#### Phase 5 the skills library
+
+Each skill is a `.md` file in `skills/`. The file describes what the skill does, its inputs,
+and its logic. The context API reads it and executes it (plain code, not AI).
+
+First skill: `gap_analysis.md`
+
+- **Input:** a list of expected tables (or entities) and where they should come from.
+- **Output:** a report of what exists (in the knowledge graph) and what is missing.
+- Example: "These 5 tables should exist in silver. 3 do, 2 don't. Here's the gap."
+
+#### Phase 5 build order
+
+1. **Docker services** — add Qdrant, Neo4j, context-api to `docker-compose.yml`.
+2. **Metadata harvester** — the new step, writes info cards. No new services needed to test it.
+3. **Knowledge graph** — `build_knowledge` step, writes to Neo4j.
+4. **Vector index** — `build_vectors` step, writes to Qdrant.
+5. **Context API** — the MCP server, reads from Neo4j + Qdrant.
+6. **Skills library** — `gap_analysis` as the first skill.
+7. **Docs** — update architecture diagrams and HOW-IT-WORKS.md.
+
+Each block is useful on its own. We can test after each one.
 

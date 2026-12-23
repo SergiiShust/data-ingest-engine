@@ -34,6 +34,8 @@ from psycopg import sql
 
 from .db import connect_warehouse
 from .opencode import ask_agent
+from .knowledge import write_to_neo4j
+from .vectors import write_to_qdrant
 
 LANDING_DIR = Path(os.environ.get("LANDING_DIR", "/landing"))
 # Generated code goes here: one folder per table, for example /output/customers/
@@ -765,3 +767,129 @@ def check_published(result, state) -> CheckResult:
         return CheckResult(False, "The committed contract.yml is not the approved one")
 
     return CheckResult(True, f"Committed {commit[:8]} on branch {branch}")
+
+
+# ===========================================================================
+# Phase 5: metadata harvester, knowledge graph, vector index.
+# Three new steps that turn the generated code into searchable knowledge.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# Step 9: harvest_metadata
+# Read the contract + profile + publish result and write info_card.yml.
+# ---------------------------------------------------------------------------
+
+def harvest_metadata(state) -> dict:
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+    profile = state.artifacts["profile_source"]
+    publish_result = state.artifacts["publish"]
+    table = contract["table"]
+    folder = table_folder(state)
+
+    # Build the info card from data we already have.
+    info_card = {
+        "table": table,
+        "description": contract.get("description", ""),
+        "intent": f"Ingest and type the data from {state.file_name}.",
+        "source": f"landing/{state.file_name}",
+        "layer": "silver",
+        "freshness": "on-demand (engine run)",
+        "primary_key": contract["primary_key"],
+        "entity": table,  # simple mapping: table name = entity name
+        "related_tables": [],
+        "columns": [],
+    }
+    for col in contract["columns"]:
+        info_card["columns"].append({
+            "name": col["name"],
+            "type": col["type"],
+            "nullable": col["nullable"],
+            "entity_attribute": f"{table}.{col['name']}",
+            "description": col.get("description", ""),
+        })
+
+    # Write the info card to the output folder.
+    card_path = folder / "info_card.yml"
+    card_path.write_text(yaml.safe_dump(info_card, sort_keys=False, allow_unicode=True))
+
+    return {
+        "card_path": str(card_path),
+        "card_yaml": card_path.read_text(),
+        "table": table,
+    }
+
+
+def check_harvest(result, state) -> CheckResult:
+    # The file is there and has the required fields.
+    if not result.get("card_yaml"):
+        return CheckResult(False, "info_card.yml was not written")
+    try:
+        card = yaml.safe_load(result["card_yaml"])
+    except yaml.YAMLError as error:
+        return CheckResult(False, f"info_card.yml is not valid YAML: {error}")
+
+    required = ["table", "description", "source", "layer", "primary_key", "columns"]
+    missing = [f for f in required if not card.get(f)]
+    if missing:
+        return CheckResult(False, f"info_card.yml is missing: {missing}")
+
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+    if len(card["columns"]) != len(contract["columns"]):
+        return CheckResult(False, "info_card.yml has the wrong number of columns")
+
+    return CheckResult(True, f"Info card written for {card['table']}")
+
+
+# ---------------------------------------------------------------------------
+# Step 10: build_knowledge
+# Create/update nodes and edges in Neo4j for this table.
+# ---------------------------------------------------------------------------
+
+def build_knowledge(state) -> dict:
+    card = yaml.safe_load(state.artifacts["harvest_metadata"]["card_yaml"])
+    profile = state.artifacts["profile_source"]
+    table = card["table"]
+
+    # write_to_neo4j creates the nodes and edges. It returns a summary.
+    summary = write_to_neo4j(card, profile)
+    return {
+        "table": table,
+        "nodes_created": summary["nodes_created"],
+        "edges_created": summary["edges_created"],
+    }
+
+
+def check_knowledge(result, state) -> CheckResult:
+    if result["nodes_created"] == 0:
+        return CheckResult(False, "No nodes were created in Neo4j")
+    return CheckResult(
+        True,
+        f"Knowledge graph: {result['nodes_created']} nodes, "
+        f"{result['edges_created']} edges for {result['table']}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Step 11: build_vectors
+# Embed the info card into Qdrant for vector search.
+# ---------------------------------------------------------------------------
+
+def build_vectors(state) -> dict:
+    card = yaml.safe_load(state.artifacts["harvest_metadata"]["card_yaml"])
+    table = card["table"]
+
+    # write_to_qdrant embeds the info card and stores it. Returns a summary.
+    summary = write_to_qdrant(card)
+    return {
+        "table": table,
+        "points_upserted": summary["points_upserted"],
+    }
+
+
+def check_vectors(result, state) -> CheckResult:
+    if result["points_upserted"] == 0:
+        return CheckResult(False, "No vectors were written to Qdrant")
+    return CheckResult(
+        True,
+        f"Vector index: {result['points_upserted']} points for {result['table']}",
+    )
