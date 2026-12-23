@@ -39,11 +39,12 @@ Why this way?
 
 ## 2. The parts (Docker services)
 
-Everything runs in Docker. `docker-compose.yml` starts 5 services:
+Everything runs in Docker. `docker-compose.yml` starts 6 services:
 
 | Service    | What it is                                | Address                        |
 |------------|-------------------------------------------|--------------------------------|
-| `postgres` | The database                              | `localhost:5433`               |
+| `warehouse` | Postgres: the **data** (`raw`, `silver`) | `localhost:5433`               |
+| `engine-db` | Postgres: the **engine's memory** (`engine.runs`) | `localhost:5434`        |
 | `engine`   | Python state machine + API (+ dbt)        | http://localhost:8000/docs     |
 | `web`      | React web page                            | http://localhost:5173          |
 | `opencode` | The AI coding agent, as an HTTP server    | only inside Docker: `http://opencode:4096` |
@@ -65,7 +66,10 @@ And three folders:
 How they talk to each other:
 
 ```
-Browser ──> web (React) ──/api/...──> engine (Python) ────────────────────> postgres
+                                      run state
+                                    ┌──────────────> engine-db
+                                    │
+Browser ──> web (React) ──/api/...──> engine (Python) ────────────────────> warehouse
                                        │  │  │                            (raw + silver)
                                        │  │  └── reads CSV files from landing/   ▲
                                        │  │                                       │ dbt build, daily
@@ -79,7 +83,7 @@ Browser ──> web (React) ──/api/...──> engine (Python) ────�
 Browser ──> airflow UI (http://localhost:8080)
 ```
 
-The web page never talks to the database. It only calls the engine API.
+The web page never talks to the databases. It only calls the engine API.
 
 The full container diagram, with every arrow and its protocol: [architecture/2-containers.md](architecture/2-containers.md).
 
@@ -98,11 +102,21 @@ Two ways to give OpenCode access (set only one in `.env`):
 
 ---
 
-## 3. The database
+## 3. The databases
 
-One Postgres database called `warehouse`, with three schemas:
+There are **two** Postgres databases, each in its own container. They are kept apart on purpose:
+the engine's memory is not data. The warehouse holds only data, so it could later be a different
+database (for example Snowflake) without touching the engine.
 
-### Schema `engine`: the engine's memory
+| Container   | Database    | Schemas            | Who uses it                 | From your Mac    |
+|-------------|-------------|--------------------|-----------------------------|------------------|
+| `engine-db` | `engine`    | `engine`           | only the engine (`state.py`) | `localhost:5434` |
+| `warehouse` | `warehouse` | `raw`, `silver`    | the engine's steps, dbt, Airflow | `localhost:5433` |
+
+User and password are `engine` / `engine` for both (local only).
+In the code: `connect_engine_db()` and `connect_warehouse()` in `engine/app/db.py`.
+
+### `engine-db`, schema `engine`: the engine's memory
 
 **`engine.runs`**: one row = one run (one workflow for one file).
 
@@ -121,7 +135,7 @@ One Postgres database called `warehouse`, with three schemas:
 which try, passed or failed, and a short message. Only for people to read.
 The engine does not use it to decide anything.
 
-### Schema `raw`: the loaded data
+### `warehouse`, schema `raw`: the loaded data
 
 One table per CSV file, for example `raw.customers`.
 
@@ -130,7 +144,7 @@ One table per CSV file, for example `raw.customers`.
 - Two extra columns: `_source_file` (which file the row came from) and
   `_loaded_at` (when it was loaded).
 
-### Schema `silver`: the typed data
+### `warehouse`, schema `silver`: the typed data
 
 One table per CSV file, for example `silver.customers`, built by dbt (step 7).
 Numbers are numbers, dates are dates, as the contract says. dbt makes this schema itself.
@@ -590,13 +604,16 @@ Code changes in `engine/app/` and `web/src/` reload by themselves. No restart is
 ```bash
 docker compose up -d --build     # start (or rebuild after changing requirements/package.json)
 docker compose down              # stop
-docker compose down -v           # stop AND delete the database (start clean)
+docker compose down -v           # stop AND delete both databases (start clean)
 docker compose logs -f engine    # see the engine's logs
 docker compose logs -f opencode  # see the agent's logs
 
-# open a SQL shell in the database
-docker compose exec postgres psql -U engine -d warehouse
+# open a SQL shell in the engine's memory
+docker compose exec engine-db psql -U engine -d engine
 #   SELECT id, file_name, step_index, attempts, status FROM engine.runs;
+
+# open a SQL shell in the warehouse (the data)
+docker compose exec warehouse psql -U engine -d warehouse
 #   SELECT * FROM raw.customers;
 #   SELECT * FROM silver.customers;
 

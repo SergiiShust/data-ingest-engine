@@ -11,7 +11,7 @@ from psycopg import sql
 from pydantic import BaseModel
 
 from . import engine, state
-from .db import connect, init_db
+from .db import connect_warehouse, init_db
 from .steps import LANDING_DIR
 from .workflows import WORKFLOWS
 
@@ -104,7 +104,7 @@ def preview(run_id: int, layer: str = "raw"):
     if not result:
         return []
     schema, table = result[field].split(".")
-    with connect() as conn:
+    with connect_warehouse() as conn:
         return conn.execute(
             sql.SQL("SELECT * FROM {} LIMIT 20").format(sql.Identifier(schema, table))
         ).fetchall()

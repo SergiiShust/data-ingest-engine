@@ -47,7 +47,7 @@ Full notation and acronyms: [README.md](README.md#notation-the-same-in-all-diagr
 | Name | Type | Technology | Description | Reference |
 |------|------|------------|-------------|-----------|
 | Data engineer | Person | – | Puts CSV files in `landing/`, starts runs, approves or comments on contracts, merges a run's branch in `generated-repo/`, watches Airflow | [HOW-IT-WORKS.md §7](../HOW-IT-WORKS.md#7-the-web-page) |
-| Data Ingest Engine | Software system | Docker Compose: Postgres, Python, Node, OpenCode, Airflow | State machine: CSV → raw table → contract → dbt code → silver table → git. Code checks every step; 3 failed tries, then it asks a human. Airflow rebuilds the merged tables every day | [docker-compose.yml](../../docker-compose.yml) |
+| Data Ingest Engine | Software system | Docker Compose: two Postgres databases (engine state, warehouse), Python, Node, OpenCode, Airflow | State machine: CSV → raw table → contract → dbt code → silver table → git. Code checks every step; 3 failed tries, then it asks a human. Airflow rebuilds the merged tables every day | [docker-compose.yml](../../docker-compose.yml) |
 | Anthropic API | Software system, external | HTTPS API, model `claude-sonnet-5-5` | Hosts Claude, which writes the contract and the dbt code | [opencode.json](../../opencode/opencode.json), [Claude API](https://platform.claude.com/docs/en/api/overview) |
 
 ## Arrows

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from psycopg.types.json import Jsonb
 
-from .db import connect
+from .db import connect_engine_db
 
 
 @dataclass
@@ -32,7 +32,7 @@ COLUMNS = "id, workflow, file_name, step_index, attempts, status, question, arti
 
 def create_run(workflow: str, file_name: str) -> RunState:
     """Add a new run. It starts at step 0 with status "running"."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         row = conn.execute(
             f"INSERT INTO engine.runs (workflow, file_name) VALUES (%s, %s) RETURNING {COLUMNS}",
             (workflow, file_name),
@@ -42,7 +42,7 @@ def create_run(workflow: str, file_name: str) -> RunState:
 
 def load_state(run_id: int) -> RunState:
     """Read one run from the table. Fails if the run does not exist."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         row = conn.execute(
             f"SELECT {COLUMNS} FROM engine.runs WHERE id = %s", (run_id,)
         ).fetchone()
@@ -53,7 +53,7 @@ def load_state(run_id: int) -> RunState:
 
 def save_state(state: RunState) -> None:
     """Write the whole state back to its row."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         conn.execute(
             """
             UPDATE engine.runs
@@ -74,7 +74,7 @@ def save_state(state: RunState) -> None:
 
 def list_runs() -> list[dict]:
     """All runs, newest first. Used by the web UI."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         return conn.execute(
             f"SELECT {COLUMNS}, created_at, updated_at FROM engine.runs ORDER BY id DESC"
         ).fetchall()
@@ -82,7 +82,7 @@ def list_runs() -> list[dict]:
 
 def log_event(run_id: int, step_name: str, attempt: int, ok: bool, message: str) -> None:
     """Write one line to the history log."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         conn.execute(
             """
             INSERT INTO engine.run_events (run_id, step_name, attempt, ok, message)
@@ -94,7 +94,7 @@ def log_event(run_id: int, step_name: str, attempt: int, ok: bool, message: str)
 
 def list_events(run_id: int) -> list[dict]:
     """History of one run, oldest first."""
-    with connect() as conn:
+    with connect_engine_db() as conn:
         return conn.execute(
             """
             SELECT step_name, attempt, ok, message, created_at

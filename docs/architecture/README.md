@@ -6,7 +6,7 @@ They use the [C4 model](https://c4model.com): each level zooms into one box of t
 | # | File | C4 level | Scope |
 |---|------|----------|-------|
 | 1 | [1-system-context.md](1-system-context.md) | 1, system context | The system, its user, and the outside systems |
-| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: the 5 Docker services (with Airflow), the browser app, and the 3 folders (with the generated git repo) |
+| 2 | [2-containers.md](2-containers.md) | 2, containers | Inside the system: the 6 Docker services (two Postgres databases, Airflow), the browser app, and the 3 folders (with the generated git repo) |
 | 3 | [3-engine-components.md](3-engine-components.md) | 3, components | Inside the Engine API container: the Python modules |
 | – | [why-opencode.md](why-opencode.md) | (not a diagram) | Why we use OpenCode, and where it beats the Claude Agent SDK |
 
@@ -68,7 +68,7 @@ Colours are light on purpose, so the diagrams print well.
 | venv | A Python virtual environment: its own set of packages (dbt in the Airflow image) |
 | I/O | Input/output: reading and writing files |
 | TCP | The network protocol that Postgres connections use |
-| :5173 etc. | Port numbers. 5173 web UI, 8000 engine, 8080 Airflow, 4096 OpenCode (inside Docker only), 5432 Postgres inside Docker (5433 from your Mac) |
+| :5173 etc. | Port numbers. 5173 web UI, 8000 engine, 8080 Airflow, 4096 OpenCode (inside Docker only), 5432 Postgres inside Docker (from your Mac: 5433 warehouse, 5434 engine database) |
 | psycopg 3 | The Python library for Postgres |
 | httpx | The Python library for HTTP calls |
 | FastAPI, Vite | A Python web framework; a JavaScript dev server and build tool |

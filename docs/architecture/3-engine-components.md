@@ -12,13 +12,14 @@ title: "Components: Engine API container (C4 level 3)"
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart TB
   VITE("<b>Web server</b><br/><i>[Container: Node 22, Vite 5]</i><br/>Forwards /api/* calls<br/>from the web UI.")
-  PG[("<b>Warehouse</b><br/><i>[Container: database, PostgreSQL 16]</i><br/>Schemas engine, raw, silver.")]
+  EDB[("<b>Engine database</b><br/><i>[Container: database, PostgreSQL 16]</i><br/>Schema engine: run state, history.")]
+  PG[("<b>Warehouse</b><br/><i>[Container: database, PostgreSQL 16]</i><br/>Schemas raw, silver.")]
 
   subgraph ENGAPI["Engine API [Container: Python 3.12, FastAPI]"]
     direction TB
     MAIN("<b>main.py</b><br/><i>[Component: FastAPI routes]</i><br/>Thin HTTP API: files, workflows,<br/>runs, advance, answer, preview.")
     WF("<b>workflows.py</b><br/><i>[Component: Python module]</i><br/>The router: each workflow is<br/>an ordered list of Steps.")
-    DB("<b>db.py</b><br/><i>[Component: Python, psycopg 3]</i><br/>Opens connections; creates<br/>schemas and tables on start.")
+    DB("<b>db.py</b><br/><i>[Component: Python, psycopg 3]</i><br/>Opens connections to the two<br/>databases; creates schemas<br/>and tables on start.")
     ENG("<b>engine.py</b><br/><i>[Component: state machine]</i><br/>advance(): read, run, check,<br/>write. 3-try limit. answer().")
     ST("<b>state.py</b><br/><i>[Component: Python module]</i><br/>Loads and saves one engine.runs<br/>row; writes the history log.")
     STEPS("<b>steps.py</b><br/><i>[Component: Python module]</i><br/>run() and check() of each step:<br/>pick, profile, load, contract,<br/>code, pipeline, publish.")
@@ -45,7 +46,8 @@ flowchart TB
   STEPS -- "Runs dbt parse, dbt build<br/><i>[subprocess]</i>" --> DBT
   STEPS -- "Runs git commands<br/><i>[subprocess]</i>" --> GIT
   STEPS -- "Asks the agent<br/><i>[Python call]</i>" --> OCP
-  DB -- "Reads and writes<br/><i>[SQL, TCP :5432]</i>" --> PG
+  DB -- "Run state<br/><i>[SQL, TCP :5432]</i>" --> EDB
+  DB -- "Raw and silver data<br/><i>[SQL, TCP :5432]</i>" --> PG
   STEPS -- "Writes dbt project files;<br/>reads agent files<br/><i>[file I/O]</i>" --> OUT
   DBT -- "Reads the project<br/><i>[file read]</i>" --> OUT
   DBT -- "Builds silver.#lt;table#gt;, runs tests<br/><i>[SQL, dbt-postgres, TCP :5432]</i>" --> PG
@@ -57,7 +59,7 @@ flowchart TB
   classDef comp fill:#ffffff,stroke:#8fb2d6,stroke-width:2px,color:#10131a
   classDef cont fill:#ffffff,stroke:#2e6db0,stroke-width:2px,color:#10131a
   class MAIN,WF,DB,ENG,ST,STEPS,DBT,GIT,OCP comp
-  class VITE,PG,OUT,OC,LND,REPO cont
+  class VITE,EDB,PG,OUT,OC,LND,REPO cont
   style ENGAPI fill:#ffffff,stroke:#2e6db0,stroke-width:2px,stroke-dasharray:8 5,color:#2e6db0
 ```
 
@@ -88,13 +90,14 @@ No arrow here leaves your machine, so there is no red line. Full notation and ac
 | workflows.py | Component | Python module | The router: each workflow is an ordered list of `Step`s | [workflows.py](../../engine/app/workflows.py) |
 | engine.py | Component | Python, state machine | `advance()`: read, run, check, write. 3-try limit. `answer()` for human answers | [engine.py](../../engine/app/engine.py), [HOW-IT-WORKS.md §4](../HOW-IT-WORKS.md#4-a-run-from-start-to-end) |
 | state.py | Component | Python module | Loads and saves one `engine.runs` row; writes `engine.run_events` | [state.py](../../engine/app/state.py) |
-| db.py | Component | Python, psycopg 3 | Opens connections; creates the schemas and tables on start | [db.py](../../engine/app/db.py) |
+| db.py | Component | Python, psycopg 3 | Opens connections: `connect_engine_db()` (run state) and `connect_warehouse()` (data); creates the schemas and tables on start | [db.py](../../engine/app/db.py) |
 | steps.py | Component | Python module | `run()` and `check()` of each step: pick, profile, load, contract, code, pipeline, publish | [steps.py](../../engine/app/steps.py), [HOW-IT-WORKS.md §5](../HOW-IT-WORKS.md#5-the-steps-of-create_model) |
 | opencode.py | Component | Python, httpx | `ask_agent()`: new session, send the task, wait (max 10 min) | [opencode.py](../../engine/app/opencode.py) |
 | dbt Core | Component | CLI 1.12, dbt-postgres | `dbt parse` checks the generated project; `dbt build` makes `silver.<table>` and runs the tests | [requirements.txt](../../engine/requirements.txt), [dbt parse](https://docs.getdbt.com/reference/commands/parse), [dbt build](https://docs.getdbt.com/reference/commands/build) |
 | git | Component | CLI 2.47 (Debian package) | Makes the generated repo; commits each run on its own branch | [Dockerfile](../../engine/Dockerfile), `git()` in [steps.py](../../engine/app/steps.py) |
 | Web server | Container | Node 22, Vite 5 | Forwards `/api/*` calls from the web UI | [vite.config.js](../../web/vite.config.js) |
-| Warehouse | Container: database | PostgreSQL 16 | Schemas `engine`, `raw` and `silver` | [docker-compose.yml](../../docker-compose.yml) |
+| Engine database | Container: database | PostgreSQL 16 (`engine-db`) | Schema `engine`: run state and history | [docker-compose.yml](../../docker-compose.yml) |
+| Warehouse | Container: database | PostgreSQL 16 (`warehouse`) | Schemas `raw` and `silver` | [docker-compose.yml](../../docker-compose.yml) |
 | Output folder | Container: file store | `output/` | `output/<table>/` dbt project | – |
 | Generated repo | Container: git repository | `generated-repo/` | One branch per run with the table's code | – |
 | OpenCode server | Container | Node 22, opencode 1.19.6 | Runs the agent with Claude | [opencode.json](../../opencode/opencode.json) |
@@ -117,7 +120,8 @@ No arrow here leaves your machine, so there is no red line. Full notation and ac
 | steps.py | dbt Core | Runs `dbt parse` and `dbt build` | Subprocess |
 | steps.py | git | Runs git commands (`checkout`, `add`, `commit`, `show`) | Subprocess |
 | steps.py | opencode.py | Asks the agent (model steps only) | Python call |
-| db.py | Warehouse | Reads and writes | SQL, TCP :5432 |
+| db.py | Engine database | Reads and writes run state (for state.py) | SQL, TCP :5432 |
+| db.py | Warehouse | Reads and writes raw and silver data (for steps.py and the preview) | SQL, TCP :5432 |
 | steps.py | Output folder | Writes the fixed dbt files; reads the agent's files | File I/O |
 | dbt Core | Output folder | Reads the dbt project | File read |
 | dbt Core | Warehouse | Builds `silver.<table>` and runs the tests | SQL, dbt-postgres, TCP :5432 |

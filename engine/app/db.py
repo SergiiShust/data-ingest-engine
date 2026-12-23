@@ -1,10 +1,12 @@
 """
 Database helpers.
 
-We use ONE Postgres database for two jobs:
-  1. Schema "engine": the engine's own memory (the state of each run).
-  2. Schema "raw":    the data we load from CSV files (our pretend warehouse).
-Later we will add a "silver" schema for clean, typed tables.
+We use TWO Postgres databases, each in its own container, for two different jobs:
+  1. engine-db: the engine's own memory. Schema "engine": the state of each run.
+  2. warehouse: the data. Schema "raw" (CSV rows as text) and "silver" (typed tables, made by dbt).
+
+They are kept apart on purpose: the engine's memory is not data, and the warehouse
+could later be a different database (for example Snowflake) without touching the engine.
 """
 
 import os
@@ -12,20 +14,28 @@ import os
 import psycopg
 from psycopg.rows import dict_row
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL", "postgresql://engine:engine@localhost:5432/warehouse"
+ENGINE_DB_URL = os.environ.get(
+    "ENGINE_DB_URL", "postgresql://engine:engine@localhost:5434/engine"
+)
+WAREHOUSE_URL = os.environ.get(
+    "WAREHOUSE_URL", "postgresql://engine:engine@localhost:5433/warehouse"
 )
 
 
-def connect():
-    """Open a new connection. Each row comes back as a dict, like {"id": 1}."""
-    return psycopg.connect(DATABASE_URL, autocommit=True, row_factory=dict_row)
+def connect_engine_db():
+    """Open a connection to the engine's memory (run state).
+    Each row comes back as a dict, like {"id": 1}."""
+    return psycopg.connect(ENGINE_DB_URL, autocommit=True, row_factory=dict_row)
 
 
-# The engine's own tables. "IF NOT EXISTS" makes this safe to run on every start.
-SCHEMA_SQL = """
+def connect_warehouse():
+    """Open a connection to the warehouse (raw and silver tables)."""
+    return psycopg.connect(WAREHOUSE_URL, autocommit=True, row_factory=dict_row)
+
+
+# The engine's own tables, in engine-db. "IF NOT EXISTS" makes this safe to run on every start.
+ENGINE_SCHEMA_SQL = """
 CREATE SCHEMA IF NOT EXISTS engine;
-CREATE SCHEMA IF NOT EXISTS raw;
 
 -- One row = one run of a workflow for one file.
 -- This row IS the state machine's memory. Nothing is kept in Python memory.
@@ -57,6 +67,9 @@ CREATE TABLE IF NOT EXISTS engine.run_events (
 
 
 def init_db():
-    """Create the schemas and tables if they are not there yet."""
-    with connect() as conn:
-        conn.execute(SCHEMA_SQL)
+    """Create the schemas and tables if they are not there yet.
+    The warehouse only needs the "raw" schema. dbt makes "silver" itself."""
+    with connect_engine_db() as conn:
+        conn.execute(ENGINE_SCHEMA_SQL)
+    with connect_warehouse() as conn:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS raw")

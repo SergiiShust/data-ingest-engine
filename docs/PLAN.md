@@ -22,6 +22,10 @@ The tool **builds code** (models, pipeline code). That code runs on other servic
   `ANTHROPIC_API_KEY`. The model is `anthropic/claude-sonnet-5-5`, set in `opencode/opencode.json`.
 - **Where dbt runs** (2026-12-21): `dbt-core` 1.12 + `dbt-postgres` in the engine container.
   dbt Core is a command, not a server, and the checks run in the engine.
+- **Two databases** (2026-12-22, user's choice): the engine's memory and the warehouse are two
+  Postgres containers. `engine-db` holds `engine.runs` and `engine.run_events`; `warehouse` holds
+  `raw` and `silver`. dbt and Airflow only see the warehouse. This also makes a later switch of the
+  warehouse (for example to Snowflake) easier: the engine's state does not move.
 - **Linear:** not needed. The web UI is the way in. The engine must not depend on Linear.
 - **Web UI:** React (Vite). **Engine:** Python (FastAPI).
 

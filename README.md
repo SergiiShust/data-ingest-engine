@@ -34,7 +34,8 @@ Then:
 - Web UI: http://localhost:5173
 - Engine API (try the endpoints): http://localhost:8000/docs
 - Airflow: http://localhost:8080 (no login, local only)
-- Postgres: localhost:5433, user `engine`, password `engine`, database `warehouse`
+- Postgres warehouse (the data): localhost:5433, user `engine`, password `engine`, database `warehouse`
+- Postgres engine-db (the engine's memory): localhost:5434, user `engine`, password `engine`, database `engine`
 
 ## How it works
 
@@ -69,7 +70,7 @@ Rules:
 
 A picture of phase 3: [docs/HOW-IT-WORKS.md §5 and §5b](docs/HOW-IT-WORKS.md).
 The first build takes a few minutes (Airflow and dbt are big). On a new computer `output/`,
-`generated-repo/` and the database start empty: the Airflow DAG fails until the first run reaches `publish`.
+`generated-repo/` and the databases start empty: the Airflow DAG fails until the first run reaches `publish`.
 
 ## Where to see the results
 

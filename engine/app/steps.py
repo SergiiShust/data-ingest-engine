@@ -32,7 +32,7 @@ from typing import Callable
 import yaml
 from psycopg import sql
 
-from .db import connect
+from .db import connect_warehouse
 from .opencode import ask_agent
 
 LANDING_DIR = Path(os.environ.get("LANDING_DIR", "/landing"))
@@ -227,7 +227,7 @@ def load_raw(state) -> dict:
 
     _, rows = read_csv(path)
 
-    with connect() as conn:
+    with connect_warehouse() as conn:
         # "create_model" builds from scratch, so we drop the old table first.
         conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(table_id))
         conn.execute(
@@ -252,7 +252,7 @@ def check_raw_loaded(result, state) -> CheckResult:
     # We do not trust the step's own number. We count the rows in the table.
     expected = state.artifacts["profile_source"]["row_count"]
     schema, table = result["raw_table"].split(".")
-    with connect() as conn:
+    with connect_warehouse() as conn:
         actual = conn.execute(
             sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(schema, table))
         ).fetchone()["n"]
@@ -409,7 +409,7 @@ def check_contract_against_data(contract: dict, raw_table: str) -> list[str]:
     schema, table = raw_table.split(".")
     table_id = sql.Identifier(schema, table)
     problems = []
-    with connect() as conn:
+    with connect_warehouse() as conn:
         for column in contract["columns"]:
             col = sql.Identifier(column["name"])
             # pg_input_is_valid('abc', 'integer') is false: the value cannot be cast.
@@ -506,7 +506,8 @@ def write_dbt_project_files(folder: Path, table: str) -> None:
         # Every model becomes a real table (not a view).
         "models": {table: {"+materialized": "table"}},
     }
-    # How dbt connects to Postgres. The tables go to the "silver" schema.
+    # How dbt connects to the warehouse (the "warehouse" container, not the engine's database).
+    # The tables go to the "silver" schema.
     # The password comes from an environment variable, so it is not in the file.
     profiles = {
         "warehouse": {
@@ -514,7 +515,7 @@ def write_dbt_project_files(folder: Path, table: str) -> None:
             "outputs": {
                 "dev": {
                     "type": "postgres",
-                    "host": "postgres",
+                    "host": "warehouse",
                     "port": 5432,
                     "user": "engine",
                     "password": "{{ env_var('DBT_PASSWORD') }}",
@@ -641,7 +642,7 @@ def check_pipeline(result, state) -> CheckResult:
     #    it has the same number of rows as the raw table ...
     schema, table = result["silver_table"].split(".")
     raw = state.artifacts["load_raw"]["raw_table"].split(".")
-    with connect() as conn:
+    with connect_warehouse() as conn:
         silver_rows = conn.execute(
             sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(schema, table))
         ).fetchone()["n"]

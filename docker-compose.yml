@@ -4,8 +4,12 @@
 # Engine API docs:   http://localhost:8000/docs
 
 services:
-  # Postgres is our pretend warehouse AND the place where the engine keeps run state.
-  postgres:
+  # Two Postgres databases, kept apart on purpose:
+  #   warehouse: the DATA (schemas raw and silver). dbt and Airflow use it.
+  #   engine-db: the engine's MEMORY (schema engine: the state of each run). Only the engine uses it.
+
+  # The warehouse: raw tables (CSV rows as text) and silver tables (typed, built by dbt).
+  warehouse:
     image: postgres:16
     environment:
       POSTGRES_USER: engine
@@ -14,9 +18,26 @@ services:
     ports:
       - "5433:5432"   # host port 5433, because 5432 is often taken
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - warehouse-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U engine -d warehouse"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The engine's memory: engine.runs (one row per run) and engine.run_events (history).
+  engine-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: engine
+      POSTGRES_PASSWORD: engine
+      POSTGRES_DB: engine
+    ports:
+      - "5434:5432"   # host port 5434, next to the warehouse
+    volumes:
+      - engine-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U engine -d engine"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -25,7 +46,8 @@ services:
   engine:
     build: ./engine
     environment:
-      DATABASE_URL: postgresql://engine:engine@postgres:5432/warehouse
+      ENGINE_DB_URL: postgresql://engine:engine@engine-db:5432/engine         # run state
+      WAREHOUSE_URL: postgresql://engine:engine@warehouse:5432/warehouse      # raw + silver data
       LANDING_DIR: /landing
       OUTPUT_DIR: /output                  # generated code goes here
       REPO_DIR: /repo                      # git repo where the publish step commits the code
@@ -40,7 +62,9 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
+      engine-db:
+        condition: service_healthy
+      warehouse:
         condition: service_healthy
       opencode:
         condition: service_started
@@ -87,9 +111,10 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      postgres:
+      warehouse:            # Airflow only needs the data, never the engine's memory
         condition: service_healthy
 
 volumes:
-  pgdata:
+  warehouse-data:
+  engine-data:
   airflow-data:

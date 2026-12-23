@@ -22,7 +22,8 @@ Architecture diagrams (C4, Mermaid): `docs/architecture/`. Update them when cont
 
 ## Design rules (do not break these)
 
-- The engine keeps all state in Postgres (`engine.runs`). Nothing is kept in Python memory between calls.
+- The engine keeps all state in Postgres (`engine.runs`, in the `engine-db` container). Nothing is kept in Python memory between calls.
+- Two databases, kept apart: `engine-db` is the engine's memory, `warehouse` is the data (`raw`, `silver`). Never put data in `engine-db` or run state in `warehouse`.
 - `advance()` does exactly one step try: read state → run → check → write state.
 - Every code or model step has a `run` and a `check`. The check is code and looks at the **result**, not the method.
   A human step (`who="human"`) has neither: the human's answer (Approve, or a comment for a new version) is the check.
@@ -47,7 +48,8 @@ Architecture diagrams (C4, Mermaid): `docs/architecture/`. Update them when cont
 - Web UI: http://localhost:5173
 - Engine API docs: http://localhost:8000/docs
 - Airflow: http://localhost:8080 (no login, local only)
-- Postgres: `localhost:5433` (not 5432: another container on this machine uses 5432), user/password `engine`, db `warehouse`
+- Postgres warehouse (data: `raw`, `silver`): `localhost:5433` (not 5432: another container on this machine uses 5432), user/password `engine`, db `warehouse`
+- Postgres engine-db (run state: `engine.runs`): `localhost:5434`, user/password `engine`, db `engine`
 
 ## Secrets
 
