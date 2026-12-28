@@ -49,7 +49,7 @@ export default function App() {
     <div className="page">
       <header>
         <h1>Data Ingest Engine</h1>
-        <span className="muted">Phase 3: CSV → raw → contract (AI + you) → dbt code (AI) → silver table → git</span>
+        <span className="muted">CSV → raw → contract (AI + you) → dbt code (AI) → silver → git → knowledge graph + vectors</span>
       </header>
 
       {error && (
@@ -430,8 +430,47 @@ function StepResult({ name, run, events, preview, silverPreview }) {
         <FileView name="Files in the commit" text={result.files.join("\n") || "(no changes)"} />
       </>
     );
+  } else if (name === "harvest_metadata") {
+    body = (
+      <>
+        <p>
+          Info card written to <code>{result.card_path}</code>.
+        </p>
+        <FileView name="info_card.yml" text={result.card_yaml} />
+      </>
+    );
+  } else if (name === "build_knowledge") {
+    body = (
+      <>
+        <p>
+          Knowledge graph updated for <code>{result.table}</code>:
+        </p>
+        <ul>
+          <li>{result.nodes_created} new nodes (entity, tables, columns, layers)</li>
+          <li>{result.edges_created} new edges (IN_LAYER, HAS_COLUMN, MAPS_TO, DERIVES_FROM)</li>
+        </ul>
+        <p className="muted">
+          See the graph at <a href="http://localhost:7474" target="_blank" rel="noreferrer">localhost:7474</a> —
+          try: <code>MATCH (n) RETURN n</code>
+        </p>
+      </>
+    );
+  } else if (name === "build_vectors") {
+    body = (
+      <>
+        <p>
+          Vector index updated for <code>{result.table}</code>: {result.points_upserted} points
+          (1 for the table + 1 per column).
+        </p>
+        <p className="muted">
+          See the vectors at{" "}
+          <a href="http://localhost:6333/dashboard" target="_blank" rel="noreferrer">localhost:6333/dashboard</a>.
+          Search the catalog at{" "}
+          <a href="http://localhost:9000/docs" target="_blank" rel="noreferrer">localhost:9000/docs</a>.
+        </p>
+      </>
+    );
   } else {
-    // A step this page does not know yet: show its raw result.
     body = <pre>{JSON.stringify(result, null, 2)}</pre>;
   }
 

@@ -136,11 +136,15 @@ def ask_about_table(table: str) -> dict:
     info = {"table": table, "found": False, "properties": {}, "columns": [], "lineage": [], "entity": None}
 
     with driver.session() as session:
-        # The table node.
+        # The table node. Prefer silver (it has columns and entity mapping).
         result = session.run(
             "MATCH (t:Table) "
             "WHERE t.name = $name OR t.name ENDS WITH $dot_name "
             "RETURN t "
+            "ORDER BY CASE WHEN t.layer = 'silver' THEN 0 "
+            "              WHEN t.layer = 'gold' THEN 1 "
+            "              WHEN t.layer = 'diamond' THEN 2 "
+            "              ELSE 3 END "
             "LIMIT 1",
             name=table,
             dot_name=f".{table}",
@@ -218,8 +222,11 @@ def _run_gap_analysis(params: dict, skill_text: str) -> dict:
     expected = params.get("expected", [])
     layer = params.get("layer", "silver")
 
-    if not expected:
-        return {"error": "Provide 'expected': a list of table names to check."}
+    # It must be a list of names. Plain text like "customers" is a common mistake:
+    # Python would loop over it letter by letter and report a gap for each letter.
+    is_list_of_names = isinstance(expected, list) and all(isinstance(name, str) for name in expected)
+    if not expected or not is_list_of_names:
+        return {"error": "'expected' must be a list of table names, for example [\"customers\", \"orders\"]."}
 
     driver = GraphDatabase.driver(NEO4J_URL)
     found = []

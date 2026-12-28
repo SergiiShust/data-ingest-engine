@@ -259,8 +259,8 @@ All steps are in `engine/app/steps.py`. The order is in `engine/app/workflows.py
 | 5 | `approve_contract` | human  | 2     |
 | 6 | `generate_code`    | model  | 2     |
 | 7 | `run_pipeline`     | code   | 3     |
-| 8 | `publish`          | code   | 3     |
-| 9 | `harvest_metadata` | code   | 5     |
+| 8 | `harvest_metadata` | code   | 5     |
+| 9 | `publish`          | code   | 3     |
 | 10 | `build_knowledge` | code   | 5     |
 | 11 | `build_vectors`   | code   | 5     |
 
@@ -328,6 +328,7 @@ It may **not** run shell commands, use the web, leave its folder, or ask questio
   If you sent comments, the task also has all your comments and the current contract.
 - **Checks:**
   - the file is there, and it is valid YAML
+  - the table has a description (the info card needs it later)
   - the table name is right, and the columns are **exactly** the CSV columns
   - every type is a known type, every `nullable` is true or false
   - the primary key is one of the columns
@@ -375,7 +376,19 @@ The folder `output/<table>/` becomes a small **dbt project**.
 If a test fails (for example, the primary key is not unique), the step fails 3 times and asks you.
 Fix the data and press **Retry**.
 
-### Step 8: `publish`
+### Step 8: `harvest_metadata`
+
+- **Does:** reads the contract. Writes `info_card.yml` to `output/<table>/`: a YAML
+  file with the table's description, intent, source, layer, freshness, primary key,
+  entity mapping, and every column with its type and entity attribute.
+- **Checks:** the file is there, is valid YAML, has the required fields
+  (table, description, source, layer, primary_key, columns), and has the
+  right number of columns.
+
+This step uses no AI model. It is a phase 5 step, but it runs before `publish`,
+so the info card is in the commit too.
+
+### Step 9: `publish`
 
 The generated code goes to its own git repository, `generated-repo/`. This is a pretend
 **pull request**: one branch per run, and nobody merges it for you.
@@ -388,7 +401,7 @@ The generated code goes to its own git repository, `generated-repo/`. This is a 
   4. Goes back to `main`.
 - **Checks:**
   - the branch is there and points at the new commit
-  - the commit has `contract.yml`, `models/<table>.sql` and `models/schema.yml`
+  - the commit has `contract.yml`, `info_card.yml`, `models/<table>.sql` and `models/schema.yml`
   - the `contract.yml` **in the commit** is the one you approved
 
 To see the result on your computer:
@@ -402,28 +415,17 @@ To "merge the PR" yourself: `git -C generated-repo merge run-18-customers`.
 Then Airflow builds it (see 5b).
 
 
-### Step 9: `harvest_metadata`
-
-- **Does:** reads the contract, the profile, and the publish result.
-  Writes `info_card.yml` to `output/<table>/`: a YAML file with the table's
-  description, intent, source, layer, freshness, primary key, entity mapping,
-  and every column with its type and entity attribute.
-- **Checks:** the file is there, is valid YAML, has the required fields
-  (table, description, source, layer, primary_key, columns), and has the
-  right number of columns.
-
-This step uses no AI model. It builds the info card from data the earlier steps
-already collected.
-
-
 ### Step 10: `build_knowledge`
 
 - **Does:** creates or updates nodes and edges in **Neo4j** for this table:
   - Nodes: the entity, the raw table, the silver table, each column, and the layer.
   - Edges: `IN_LAYER`, `HAS_COLUMN`, `MAPS_TO` (column → entity),
     `DERIVES_FROM` (silver → raw).
-  Uses `MERGE` (create-or-update), so running the same table twice is safe.
-- **Checks:** at least one node was created. Reports the count of nodes and edges.
+  Uses `MERGE` (find it, or create it) and `SET` (write the newest values), so running the
+  same table twice is safe. Columns that are not in the table anymore are deleted.
+- **Checks:** reads the graph back from Neo4j and compares it with the info card: the table is
+  there with its edges, and the columns and types are exactly right. The message shows how many
+  nodes and edges are **new** (0 is fine on a second run).
 
 You can see the graph at http://localhost:7474 (the Neo4j browser). Try the query:
 `MATCH (n) RETURN n` to see all nodes and edges.
@@ -435,6 +437,7 @@ You can see the graph at http://localhost:7474 (the Neo4j browser). Try the quer
   and one per column. The text that is embedded is a plain-English description
   of what the table or column is. The embedding model is `all-MiniLM-L6-v2`
   (384 dimensions), running locally on CPU via `fastembed` (no API key needed).
+  First it deletes the table's old points, so search never shows old columns or copies.
 - **Checks:** at least one point was upserted. Reports the count.
 
 You can see the vectors at http://localhost:6333/dashboard. The collection is
@@ -461,7 +464,7 @@ The code is in `airflow/dags/build_silver.py`. It has two tasks:
 The flow from a new CSV file to a daily table:
 
 ```
-engine run (steps 1-8) → branch run-<id>-<table> → you merge it into main → Airflow builds it daily
+engine run (steps 1-9) → branch run-<id>-<table> → you merge it into main → Airflow builds it daily
 ```
 
 How to use it:
@@ -483,7 +486,7 @@ After a run, the folder looks like this:
 ```
 output/customers/
   contract.yml        written by the agent (step 4), approved by you (step 5)
-  info_card.yml       written by harvest_metadata (step 9): description, entity, columns
+  info_card.yml       written by harvest_metadata (step 8): description, entity, columns
   dbt_project.yml     written by code
   profiles.yml        written by code
   models/
@@ -604,7 +607,7 @@ http://localhost:5173
     - `run_pipeline`: every dbt model and test with its status, and the first 20 rows of the silver table
     - `publish`: the branch, the commit and its files
     Each panel also shows the step's **check** result (for example "dbt parse OK").
-    A finished run opens the last step by itself (for `create_model`: `publish`).
+    A finished run opens the last step by itself (for `create_model`: `build_vectors`).
   - at `approve_contract`, you can also open the profile table, to compare the contract with the data
   - **History:** every try, with passed / failed / comment and the message
   - **Saved state:** the `artifacts` JSON, exactly as stored in the database (click to open)

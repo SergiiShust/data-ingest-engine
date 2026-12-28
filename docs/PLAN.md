@@ -198,14 +198,14 @@ The current engine stays. Six new building blocks sit on top of it.
 - **Medallion extended:** raw → silver → gold → diamond. Each layer is documented in info cards
   and in the knowledge graph. Gold and diamond layers need new workflows (later); the metadata
   infrastructure to describe them is built now.
-- **Embeddings:** the Anthropic API (Claude) for embedding text. The engine already has the key
-  via the `opencode` service; the new `context-api` service also gets `env_file: .env`.
+- **Embeddings:** `fastembed`, a small model that runs locally on CPU. No API key needed.
+  So still only `opencode` gets `env_file: .env`.
 
 #### Phase 5 building blocks
 
 | # | Block | What it does | New service? | Tech |
 |---|-------|-------------|-------------|------|
-| 1 | **Metadata harvester** | New engine step after `publish`. Reads the contract + profile and writes `info_card.yml` per table. | No | Python, writes files + artifacts |
+| 1 | **Metadata harvester** | New engine step before `publish`. Reads the contract and writes `info_card.yml` per table. | No | Python, writes files + artifacts |
 | 2 | **Knowledge graph** | New engine step. Creates nodes (entities, tables, columns, layers) and edges (derives_from, has_column, maps_to) in Neo4j. | **Yes: `neo4j`** | Neo4j in Docker, `neo4j` Python driver |
 | 3 | **Vector index** | New engine step. Embeds info cards + schema descriptions into Qdrant. | **Yes: `qdrant`** | Qdrant in Docker, `qdrant-client` Python SDK |
 | 4 | **Context API** | MCP server. Tools: `search_catalog`, `get_lineage`, `ask_about_table`. Queries Neo4j + Qdrant. | **Yes: `context-api`** | Python, MCP SDK, Streamable HTTP |
@@ -214,16 +214,17 @@ The current engine stays. Six new building blocks sit on top of it.
 
 #### Phase 5 new steps in `create_model`
 
-The existing 8 steps stay. Three new steps are added after `publish`:
+The existing 8 steps stay. Three new steps are added. `harvest_metadata` runs before `publish`,
+so the info card is in the commit. The other two run after it:
 
 | # | Step | Who | What |
 |---|------|-----|------|
-| 9 | `harvest_metadata` | code | Read the contract + profile + publish result. Write `info_card.yml` to `output/<table>/`. |
+| 8 | `harvest_metadata` | code | Read the contract. Write `info_card.yml` to `output/<table>/`. |
 | 10 | `build_knowledge` | code | Create/update nodes and edges in Neo4j for this table, its columns, and their entity mappings. |
 | 11 | `build_vectors` | code | Embed the info card + schema descriptions into Qdrant. |
 
 All three steps have code checks. No AI model needed: the info card is built from data we
-already have (the contract, the profile, the publish result).
+already have (the contract).
 
 #### Phase 5 new Docker services
 

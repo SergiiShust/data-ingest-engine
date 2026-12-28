@@ -34,7 +34,7 @@ from psycopg import sql
 
 from .db import connect_warehouse
 from .opencode import ask_agent
-from .knowledge import write_to_neo4j
+from .knowledge import find_graph_problems, write_to_neo4j
 from .vectors import write_to_qdrant
 
 LANDING_DIR = Path(os.environ.get("LANDING_DIR", "/landing"))
@@ -374,6 +374,12 @@ def check_contract(result, state) -> CheckResult:
     if not isinstance(contract, dict) or not isinstance(contract.get("columns"), list):
         return CheckResult(False, "contract.yml needs a 'columns' list")
 
+    # The info card needs the description later (step 8). Check it now, while the
+    # agent can still fix it.
+    description = contract.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return CheckResult(False, "contract.yml needs a 'description' of the table")
+
     # 2. The right table, and the same columns as the CSV file (no more, no less).
     if contract.get("table") != profile["table_name"]:
         return CheckResult(False, f"table should be '{profile['table_name']}'")
@@ -675,7 +681,72 @@ def check_pipeline(result, state) -> CheckResult:
 
 
 # ---------------------------------------------------------------------------
-# Step 8: publish
+# Step 8: harvest_metadata (phase 5)
+# Read the contract and write info_card.yml.
+# It runs before publish, so the info card is in the commit.
+# ---------------------------------------------------------------------------
+
+def harvest_metadata(state) -> dict:
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+    table = contract["table"]
+    folder = table_folder(state)
+
+    # Build the info card from data we already have.
+    info_card = {
+        "table": table,
+        "description": contract.get("description", ""),
+        "intent": f"Ingest and type the data from {state.file_name}.",
+        "source": f"landing/{state.file_name}",
+        "layer": "silver",
+        "freshness": "on-demand (engine run)",
+        "primary_key": contract["primary_key"],
+        "entity": table,  # simple mapping: table name = entity name
+        "related_tables": [],
+        "columns": [],
+    }
+    for col in contract["columns"]:
+        info_card["columns"].append({
+            "name": col["name"],
+            "type": col["type"],
+            "nullable": col["nullable"],
+            "entity_attribute": f"{table}.{col['name']}",
+            "description": col.get("description", ""),
+        })
+
+    # Write the info card to the output folder.
+    card_path = folder / "info_card.yml"
+    card_path.write_text(yaml.safe_dump(info_card, sort_keys=False, allow_unicode=True))
+
+    return {
+        "card_path": str(card_path),
+        "card_yaml": card_path.read_text(),
+        "table": table,
+    }
+
+
+def check_harvest(result, state) -> CheckResult:
+    # The file is there and has the required fields.
+    if not result.get("card_yaml"):
+        return CheckResult(False, "info_card.yml was not written")
+    try:
+        card = yaml.safe_load(result["card_yaml"])
+    except yaml.YAMLError as error:
+        return CheckResult(False, f"info_card.yml is not valid YAML: {error}")
+
+    required = ["table", "description", "source", "layer", "primary_key", "columns"]
+    missing = [f for f in required if not card.get(f)]
+    if missing:
+        return CheckResult(False, f"info_card.yml is missing: {missing}")
+
+    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
+    if len(card["columns"]) != len(contract["columns"]):
+        return CheckResult(False, "info_card.yml has the wrong number of columns")
+
+    return CheckResult(True, f"Info card written for {card['table']}")
+
+
+# ---------------------------------------------------------------------------
+# Step 9: publish
 # Save the generated code in a separate local git repository.
 # Each run gets its own branch: a "pretend pull request".
 # ---------------------------------------------------------------------------
@@ -756,7 +827,8 @@ def check_published(result, state) -> CheckResult:
 
     # 2. The commit has the files we need, and the contract in it is the approved one.
     #    "git show <commit>:<path>" reads a file as it is IN the commit, not on disk.
-    for path in [f"{table}/contract.yml", f"{table}/models/{table}.sql", f"{table}/models/schema.yml"]:
+    for path in [f"{table}/contract.yml", f"{table}/info_card.yml",
+                 f"{table}/models/{table}.sql", f"{table}/models/schema.yml"]:
         try:
             git("cat-file", "-e", f"{commit}:{path}")
         except RuntimeError:
@@ -770,75 +842,9 @@ def check_published(result, state) -> CheckResult:
 
 
 # ===========================================================================
-# Phase 5: metadata harvester, knowledge graph, vector index.
-# Three new steps that turn the generated code into searchable knowledge.
+# Phase 5: knowledge graph and vector index.
+# Two steps that turn the info card (step 8) into searchable knowledge.
 # ===========================================================================
-
-# ---------------------------------------------------------------------------
-# Step 9: harvest_metadata
-# Read the contract + profile + publish result and write info_card.yml.
-# ---------------------------------------------------------------------------
-
-def harvest_metadata(state) -> dict:
-    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
-    profile = state.artifacts["profile_source"]
-    publish_result = state.artifacts["publish"]
-    table = contract["table"]
-    folder = table_folder(state)
-
-    # Build the info card from data we already have.
-    info_card = {
-        "table": table,
-        "description": contract.get("description", ""),
-        "intent": f"Ingest and type the data from {state.file_name}.",
-        "source": f"landing/{state.file_name}",
-        "layer": "silver",
-        "freshness": "on-demand (engine run)",
-        "primary_key": contract["primary_key"],
-        "entity": table,  # simple mapping: table name = entity name
-        "related_tables": [],
-        "columns": [],
-    }
-    for col in contract["columns"]:
-        info_card["columns"].append({
-            "name": col["name"],
-            "type": col["type"],
-            "nullable": col["nullable"],
-            "entity_attribute": f"{table}.{col['name']}",
-            "description": col.get("description", ""),
-        })
-
-    # Write the info card to the output folder.
-    card_path = folder / "info_card.yml"
-    card_path.write_text(yaml.safe_dump(info_card, sort_keys=False, allow_unicode=True))
-
-    return {
-        "card_path": str(card_path),
-        "card_yaml": card_path.read_text(),
-        "table": table,
-    }
-
-
-def check_harvest(result, state) -> CheckResult:
-    # The file is there and has the required fields.
-    if not result.get("card_yaml"):
-        return CheckResult(False, "info_card.yml was not written")
-    try:
-        card = yaml.safe_load(result["card_yaml"])
-    except yaml.YAMLError as error:
-        return CheckResult(False, f"info_card.yml is not valid YAML: {error}")
-
-    required = ["table", "description", "source", "layer", "primary_key", "columns"]
-    missing = [f for f in required if not card.get(f)]
-    if missing:
-        return CheckResult(False, f"info_card.yml is missing: {missing}")
-
-    contract = yaml.safe_load(state.artifacts["write_contract"]["contract_yaml"])
-    if len(card["columns"]) != len(contract["columns"]):
-        return CheckResult(False, "info_card.yml has the wrong number of columns")
-
-    return CheckResult(True, f"Info card written for {card['table']}")
-
 
 # ---------------------------------------------------------------------------
 # Step 10: build_knowledge
@@ -860,12 +866,16 @@ def build_knowledge(state) -> dict:
 
 
 def check_knowledge(result, state) -> CheckResult:
-    if result["nodes_created"] == 0:
-        return CheckResult(False, "No nodes were created in Neo4j")
+    # Read the graph back. We do not count new nodes: on a second run of the
+    # same table everything is already there, so 0 new nodes is fine.
+    card = yaml.safe_load(state.artifacts["harvest_metadata"]["card_yaml"])
+    problems = find_graph_problems(card)
+    if problems:
+        return CheckResult(False, "Knowledge graph is not right: " + "; ".join(problems))
     return CheckResult(
         True,
-        f"Knowledge graph: {result['nodes_created']} nodes, "
-        f"{result['edges_created']} edges for {result['table']}",
+        f"Knowledge graph OK for {result['table']}: "
+        f"{result['nodes_created']} new nodes, {result['edges_created']} new edges",
     )
 
 

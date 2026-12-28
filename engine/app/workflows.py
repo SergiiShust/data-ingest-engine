@@ -46,11 +46,13 @@ WORKFLOWS: dict[str, list[Step]] = {
             back_to="write_contract",  # a comment = write the contract again, with your comments
         ),
         Step("generate_code", run=generate_code, check=check_code, who="model"),
-        # Phase 3: dbt builds the silver table and tests it, then git saves the code.
+        # Phase 3: dbt builds the silver table and tests it.
         Step("run_pipeline", run=run_pipeline, check=check_pipeline),
-        Step("publish", run=publish, check=check_published),
-        # Phase 5: turn the generated code into searchable knowledge.
+        # Phase 5: write the info card. It comes before publish, so it is in the commit too.
         Step("harvest_metadata", run=harvest_metadata, check=check_harvest),
+        # Phase 3: git saves the code and the info card.
+        Step("publish", run=publish, check=check_published),
+        # Phase 5: put the info card in the knowledge graph and the vector index.
         Step("build_knowledge", run=build_knowledge, check=check_knowledge),
         Step("build_vectors", run=build_vectors, check=check_vectors),
     ],

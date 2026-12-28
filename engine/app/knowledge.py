@@ -16,7 +16,10 @@ And six kinds of edges:
   - REFERENCES:    foreign key or business link
 
 The build_knowledge step calls write_to_neo4j() once per table.
-It uses MERGE (create-or-update), so running it twice is safe.
+It uses MERGE (find it, or create it) and then SET (write the newest values),
+so running it twice is safe and the graph always shows the last run.
+
+The step's check calls find_graph_problems(), which reads the graph back.
 """
 
 import os
@@ -31,7 +34,11 @@ def _get_driver():
 
 
 def write_to_neo4j(card: dict, profile: dict) -> dict:
-    """Create/update nodes and edges for one table. Returns a summary."""
+    """Create/update nodes and edges for one table.
+
+    Returns how many nodes and edges are NEW. On a second run of the same table
+    both numbers can be 0. That is fine: everything was already there.
+    """
     driver = _get_driver()
     nodes_created = 0
     edges_created = 0
@@ -56,7 +63,7 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
         raw_table = f"raw.{table_name}"
         result = session.run(
             "MERGE (t:Table {name: $name}) "
-            "ON CREATE SET t.layer = 'raw', t.source = $source "
+            "SET t.layer = 'raw', t.source = $source "
             "RETURN t",
             name=raw_table,
             source=source_file,
@@ -78,15 +85,15 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
             "RETURN t, l",
             table=raw_table,
         )
-        edges_created += 1
+        edges_created += _count_edges_created(result)
 
         # 4. The silver table node.
         silver_table = f"silver.{table_name}"
         result = session.run(
             "MERGE (t:Table {name: $name}) "
-            "ON CREATE SET t.layer = $layer, t.source = $source, "
-            "  t.freshness = $freshness, t.description = $desc "
-            "SET t.primary_key = $pk "
+            "SET t.layer = $layer, t.source = $source, "
+            "  t.freshness = $freshness, t.description = $desc, "
+            "  t.primary_key = $pk "
             "RETURN t",
             name=silver_table,
             layer=layer,
@@ -106,7 +113,7 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
             table=silver_table,
             layer=layer,
         )
-        edges_created += 1
+        edges_created += _count_edges_created(result)
 
         # 6. Silver DERIVES_FROM raw.
         result = session.run(
@@ -117,7 +124,7 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
             silver=silver_table,
             raw=raw_table,
         )
-        edges_created += 1
+        edges_created += _count_edges_created(result)
 
         # 7. The entity node (simple: one entity per table).
         result = session.run(
@@ -127,15 +134,24 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
         )
         nodes_created += _count_created(result)
 
-        # 8. Each column: a Column node, HAS_COLUMN edge, MAPS_TO entity edge.
+        # 8. Remove columns that are in the graph from an earlier run,
+        #    but are not in the table anymore. DETACH also removes their edges.
+        session.run(
+            "MATCH (t:Table {name: $table})-[:HAS_COLUMN]->(c:Column) "
+            "WHERE NOT c.name IN $names "
+            "DETACH DELETE c",
+            table=silver_table,
+            names=[f"{silver_table}.{col['name']}" for col in card.get("columns", [])],
+        ).consume()
+
+        # 9. Each column: a Column node, HAS_COLUMN edge, MAPS_TO entity edge.
         for col in card.get("columns", []):
             col_full = f"{silver_table}.{col['name']}"
 
             result = session.run(
                 "MERGE (c:Column {name: $name}) "
-                "ON CREATE SET c.type = $type, c.nullable = $nullable, "
-                "  c.description = $desc "
-                "SET c.entity_attribute = $attr "
+                "SET c.type = $type, c.nullable = $nullable, "
+                "  c.description = $desc, c.entity_attribute = $attr "
                 "RETURN c",
                 name=col_full,
                 type=col.get("type", "text"),
@@ -146,7 +162,7 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
             nodes_created += _count_created(result)
 
             # Table HAS_COLUMN.
-            session.run(
+            result = session.run(
                 "MATCH (t:Table {name: $table}) "
                 "MATCH (c:Column {name: $col}) "
                 "MERGE (t)-[:HAS_COLUMN]->(c) "
@@ -154,10 +170,10 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
                 table=silver_table,
                 col=col_full,
             )
-            edges_created += 1
+            edges_created += _count_edges_created(result)
 
             # Column MAPS_TO entity.
-            session.run(
+            result = session.run(
                 "MATCH (c:Column {name: $col}) "
                 "MATCH (e:Entity {name: $entity}) "
                 "MERGE (c)-[:MAPS_TO]->(e) "
@@ -165,16 +181,65 @@ def write_to_neo4j(card: dict, profile: dict) -> dict:
                 col=col_full,
                 entity=entity_name,
             )
-            edges_created += 1
+            edges_created += _count_edges_created(result)
 
     driver.close()
     return {"nodes_created": nodes_created, "edges_created": edges_created}
+
+
+def find_graph_problems(card: dict) -> list[str]:
+    """Read the table back from Neo4j and compare it with the info card.
+    Returns a list of problems. An empty list means the graph is right."""
+    silver_table = f"silver.{card['table']}"
+    problems = []
+
+    with _get_driver() as driver, driver.session() as session:
+        # The table node, with its two edges: to its layer and to the raw table.
+        record = session.run(
+            "MATCH (t:Table {name: $silver}) "
+            "RETURN EXISTS { (t)-[:IN_LAYER]->(:Layer {name: $layer}) } AS in_layer, "
+            "       EXISTS { (t)-[:DERIVES_FROM]->(:Table {name: $raw}) } AS from_raw",
+            silver=silver_table,
+            layer=card["layer"],
+            raw=f"raw.{card['table']}",
+        ).single()
+        if record is None:
+            return [f"{silver_table} is not in the graph"]
+        if not record["in_layer"]:
+            problems.append(f"{silver_table} has no IN_LAYER edge to {card['layer']}")
+        if not record["from_raw"]:
+            problems.append(f"{silver_table} has no DERIVES_FROM edge to the raw table")
+
+        # The columns that are linked to the table AND to the entity, with their types.
+        rows = session.run(
+            "MATCH (:Table {name: $silver})-[:HAS_COLUMN]->(c:Column) "
+            "RETURN c.name AS name, c.type AS type, "
+            "       EXISTS { (c)-[:MAPS_TO]->(:Entity {name: $entity}) } AS mapped",
+            silver=silver_table,
+            entity=card["entity"],
+        )
+        found = {row["name"]: (row["type"], row["mapped"]) for row in rows}
+
+    expected = {f"{silver_table}.{c['name']}": (c["type"], True) for c in card["columns"]}
+    for name in sorted(expected.keys() | found.keys()):
+        if name not in found:
+            problems.append(f"{name} is missing")
+        elif name not in expected:
+            problems.append(f"{name} is in the graph, but not in the table")
+        elif found[name] != expected[name]:
+            problems.append(f"{name} has the wrong type or no MAPS_TO edge")
+    return problems
 
 
 def _count_created(result) -> int:
     """Count how many nodes were created (not just matched) by a MERGE."""
     summary = result.consume()
     return summary.counters.nodes_created
+
+
+def _count_edges_created(result) -> int:
+    """The same, for edges."""
+    return result.consume().counters.relationships_created
 
 
 def _layer_description(layer: str) -> str:

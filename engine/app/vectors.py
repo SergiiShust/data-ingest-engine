@@ -11,8 +11,18 @@ The model (all-MiniLM-L6-v2, 384 dimensions) downloads once on first use.
 """
 
 import os
+import uuid
+
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
 from fastembed import TextEmbedding
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://qdrant:6333")
@@ -108,13 +118,21 @@ def write_to_qdrant(card: dict) -> dict:
             },
         ))
 
-    # Upsert: create or replace. Safe to run more than once.
+    # First delete this table's old points. Some may be for columns that are gone now.
+    client.delete(
+        collection_name=COLLECTION,
+        points_selector=FilterSelector(
+            filter=Filter(must=[FieldCondition(key="table", match=MatchValue(value=table))])
+        ),
+    )
+    # Then write the new ones. Safe to run more than once.
     client.upsert(collection_name=COLLECTION, points=points)
     client.close()
     return {"points_upserted": len(points)}
 
 
-def _point_id(key: str) -> int:
-    """A stable integer ID from a string key. Qdrant wants int or UUID."""
-    # We use a simple hash. Collisions are very unlikely at our scale.
-    return abs(hash(key)) % (2**63)
+def _point_id(key: str) -> str:
+    """A stable ID from a string key. Qdrant wants an integer or a UUID."""
+    # uuid5 always gives the same UUID for the same key.
+    # (Python's hash() does not: it changes every time Python starts.)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))

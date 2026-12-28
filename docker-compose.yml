@@ -63,7 +63,6 @@ services:
       - ./engine/app:/code/app     # live code reload while you edit
     ports:
       - "8000:8000"
-    env_file: .env                       # for ANTHROPIC_API_KEY (embeddings in phase 5)
     depends_on:
       engine-db:
         condition: service_healthy
@@ -155,7 +154,7 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:6333/healthz || exit 1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/6333'"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -167,7 +166,6 @@ services:
     environment:
       NEO4J_URL: bolt://neo4j:7687
       QDRANT_URL: http://qdrant:6333
-    env_file: .env                       # for ANTHROPIC_API_KEY (embeddings)
     volumes:
       - ./skills:/skills:ro              # skill .md files
       - ./context-api/app:/code/app      # live code reload
